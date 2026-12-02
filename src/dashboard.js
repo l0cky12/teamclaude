@@ -4240,7 +4240,7 @@ const PAGE = `<!doctype html>
   .q-sub, .q-useinline, .q-acct .cardnote { font-size: 12px; color: var(--faint); margin: 4px 0 0 20px; }
   .q-sub.bad { color: var(--bad); }
   .q-useinline { display: none; }
-  .q-mtr { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 8px; align-items: center; }
+  .q-mtr { display: grid; grid-template-columns: 76px minmax(0, 1fr); column-gap: 8px; align-items: center; }
   .q-ml { display: none; grid-column: 1 / -1; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
   .q-ml.own { display: block; }
   .q-mp { font-size: 13px; text-align: right; }
@@ -5439,7 +5439,9 @@ ${SHARED_HELPERS}
     var m = el('div', 'q-mtr' + (quotaTone(cell) ? ' ' + quotaTone(cell) : ''));
     m.title = cell.label + ': ' + (cell.left == null ? 'no reading' : pctText(cell.left) + ' left') + (cell.reset.at ? ', resets ' + fmtClock(cell.reset.at) : '');
     m.appendChild(el('span', 'q-ml' + (cell.ownLabel ? ' own' : ''), cell.label));
-    m.appendChild(el('span', 'q-mp mono', quotaPct(cell.left)));
+    // "left" is spelled out: a bare "100%" beside a full bar reads as usage, and
+    // the bar counts down from full as the window is spent.
+    m.appendChild(el('span', 'q-mp mono', quotaPct(cell.left) + (cell.left == null ? '' : ' left')));
     var bar = el('span', 'q-bar');
     var fill = el('i', quotaTone(cell));
     fill.style.width = (cell.left == null ? 0 : cell.left * 100) + '%';

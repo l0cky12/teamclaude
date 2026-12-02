@@ -2128,18 +2128,20 @@ test('Claude and Codex each get a pool per column, five-hour first, without chan
   });
   const labels = (/** @type {number} */ from) => page.built.slice(from).filter(e => e.className === 'q-pl').map(e => e.textContent);
   const figures = (/** @type {number} */ from) => page.built.slice(from).filter(e => e.className === 'q-pfn').map(e => e.textContent);
+  // The row cells only: the Accounts cards print "N% left" too.
+  const cells = (/** @type {string} */ label, /** @type {number} */ since = 0) => page.built.slice(since).filter(e => e.className === 'q-mp mono' && e.textContent === label).length;
   assert.equal(page.built.filter(e => e.className === 'q-sec').length, 3);
   assert.deepEqual(labels(0), ['5-hour limit', '7-day limit', '7-day Fable', '5-hour limit', '7-day limit', 'Tokens']);
   assert.deepEqual(figures(0), ['0.8', '0.6', '0.4', '0.3', '0.9', '0.5']);
-  assert.equal(page.labelled('80%'), 1, 'Claude session quota');
-  assert.equal(page.labelled('30%'), 1, 'Codex session quota');
-  assert.equal(page.labelled('40%'), 1, 'Claude\'s Fable window');
-  assert.equal(page.labelled('90%'), 1, 'Codex weekly');
+  assert.equal(cells('80% left'), 1, 'Claude session quota says it is what is left, not what is spent');
+  assert.equal(cells('30% left'), 1, 'Codex session quota');
+  assert.equal(cells('40% left'), 1, 'Claude\'s Fable window');
+  assert.equal(cells('90% left'), 1, 'Codex weekly');
   const from = page.built.length;
   page.click('Codex');
   assert.deepEqual(labels(from), ['5-hour limit', '7-day limit']);
   assert.deepEqual(figures(from), ['0.3', '0.9']);
-  assert.equal(page.labelled('80%'), 0, 'Claude rows are filtered out');
+  assert.equal(cells('80% left', from), 0, 'Claude rows are filtered out');
 });
 
 test('a column no account reports a reading for is not drawn as full or empty', async () => {
@@ -2155,8 +2157,8 @@ test('a column no account reports a reading for is not drawn as full or empty', 
   assert.deepEqual(text('q-pfn'), ['?', '0.7']);
   // A pool nobody reports measures nothing, so it says only how many have no reading.
   assert.deepEqual(text('q-pn'), ['1 without a reading', 'none spent', 'no quota reading yet']);
-  assert.deepEqual(text('q-mp mono'), ['?', '70%'], 'the row\'s five-hour cell says it has no reading');
-  assert.equal(page.built.filter(e => e.className === 'q-mp mono' && e.textContent === '100%').length, 0);
+  assert.deepEqual(text('q-mp mono'), ['?', '70% left'], 'the row\'s five-hour cell says it has no reading');
+  assert.equal(page.built.filter(e => e.className === 'q-mp mono' && e.textContent === '100% left').length, 0);
   assert.deepEqual(text('q-text'), ['quota unknown (no traffic observed yet)'], 'the Codex row says why it has no bars');
   // A plan that states no session window gets no five-hour column to be unknown in.
   const stated = bootPage();
