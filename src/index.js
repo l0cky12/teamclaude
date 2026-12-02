@@ -847,6 +847,8 @@ async function serverCommand() {
     // goes by in the picker and offers to a link.
     if (diskConfig.instanceName === undefined) delete config.instanceName;
     else config.instanceName = diskConfig.instanceName;
+    if (diskConfig.openRouter === undefined) delete config.openRouter;
+    else config.openRouter = diskConfig.openRouter;
     // And the address it offers for itself when linked from another machine.
     if (diskConfig.instanceAddress === undefined) delete config.instanceAddress;
     else config.instanceAddress = diskConfig.instanceAddress;
