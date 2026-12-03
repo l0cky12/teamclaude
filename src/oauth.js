@@ -477,12 +477,14 @@ export function normalizeProfile(data) {
  * or { error: 'reason' } on failure.
  * @param {string} accessToken
  * @param {import('./account-routing.js').RoutingProxy|null} [routing] - the account's own egress proxy
+ * @param {{ signal?: AbortSignal }} [opts] - `signal` cancels the read (the probe's timeout)
  */
-export async function fetchProfile(accessToken, routing = null) {
+export async function fetchProfile(accessToken, routing = null, { signal } = {}) {
   try {
     const res = await proxyFetch(PROFILE_URL, {
       headers: { 'Authorization': `Bearer ${accessToken}` },
       routing,
+      signal,
     });
     if (!res.ok) {
       let detail = '';
@@ -756,12 +758,13 @@ export function normalizeUsageBucket(bucket) {
  * limit), or { error, status } on failure.
  * @param {string} accessToken
  * @param {import('./account-routing.js').RoutingProxy|null} [routing] - the account's own egress proxy
- * @param {{ fetchImpl?: Function, now?: number, onPayload?: (data: any) => void }} [opts] `now` is the clock the
- *   banked-reset expiry is judged against; tests pin it.
+ * @param {{ fetchImpl?: Function, now?: number, onPayload?: (data: any) => void, signal?: AbortSignal }} [opts] `now` is the clock the
+ *   banked-reset expiry is judged against; tests pin it. `signal` cancels the read (the probe's timeout).
  */
-export async function fetchUsage(accessToken, routing = null, { fetchImpl = proxyFetch, now = Date.now(), onPayload } = {}) {
+export async function fetchUsage(accessToken, routing = null, { fetchImpl = proxyFetch, now = Date.now(), onPayload, signal } = {}) {
   try {
     const res = await fetchImpl(USAGE_URL, {
+      signal,
       headers: {
         'Authorization': `Bearer ${accessToken}`,
         'anthropic-beta': OAUTH_USAGE_BETA,

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeUsageBucket, findScopedWeeklyLimit, normalizeUsagePayload } from '../src/oauth.js';
+import { normalizeUsageBucket, findScopedWeeklyLimit, normalizeUsagePayload, fetchUsage } from '../src/oauth.js';
 import { AccountManager, isFableModel, parseRequestModel } from '../src/account-manager.js';
 import { Prober, MAX_PROBE_INTERVAL_MS, probeApplicable } from '../src/prober.js';
 
@@ -621,12 +621,17 @@ test('probeOne returns its own result when a namesake is probed at the same mome
 // could start another read has started it before the count is checked.
 function heldReads() {
   const held = { open: 0, peak: 0, read: /** @type {string[]} */ ([]), pending: /** @type {Array<() => void>} */ ([]) };
-  held.probeFn = async (/** @type {string} */ credential) => {
+  // A read stays open until released or until its signal aborts it, as the
+  // real request does when the probe gives up on it.
+  held.probeFn = async (/** @type {string} */ credential, _routing, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) => {
     held.read.push(credential);
     held.open++;
     held.peak = Math.max(held.peak, held.open);
-    await new Promise(resolve => held.pending.push(() => { held.open--; resolve(undefined); }));
-    return { fiveHour: { utilization: 0.1, resetAt: 1000 } };
+    const aborted = await new Promise(resolve => {
+      held.pending.push(() => { held.open--; resolve(false); });
+      signal?.addEventListener('abort', () => { held.open--; resolve(true); }, { once: true });
+    });
+    return aborted ? { error: 'aborted' } : { fiveHour: { utilization: 0.1, resetAt: 1000 } };
   };
   return held;
 }
@@ -652,6 +657,35 @@ test('a fleet cycle keeps at most three usage reads open, and reads every accoun
   assert.deepEqual([...held.read].sort(), names.map(n => 't-' + n).sort(), 'each account read exactly once');
   assert.equal(jitters, names.length, 'one wait before each read');
   assert.ok(am.accounts.every(a => a.quota.unified5h === 0.1));
+});
+
+test('a read the probe gives up on is cancelled before the cycle moves on', async (t) => {
+  // Without the cancel, a timed-out read freed its place in the cycle while
+  // its request stayed open, so six hung reads became six open at once.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const am = new AccountManager(names.map(name => oauth(name)), 0.98);
+  const held = heldReads();
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, timeoutMs: 10_000, probeFn: held.probeFn, log: () => {} });
+  const cycle = prober.probeAll();
+  await settle();
+  assert.equal(held.open, 3);
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.equal(held.read.length, 6, 'the cycle moved on to the next three');
+  assert.equal(held.open, 3, 'the three it gave up on are closed');
+  t.mock.timers.tick(10_000);
+  await cycle;
+  assert.equal(held.peak, 3);
+  assert.equal(held.open, 0);
+  assert.ok(names.every(name => prober.accountStatus.get(name)?.status === 'timeout'));
+});
+
+test('fetchUsage hands the caller\'s signal to the request, so the probe can cancel it', async () => {
+  const abort = new AbortController();
+  let seen;
+  await fetchUsage('t-a', null, { signal: abort.signal, fetchImpl: async (_url, opts) => { seen = opts.signal; return { ok: true, json: async () => ({}) }; } });
+  assert.equal(seen, abort.signal);
 });
 
 test('a fleet cycle still in flight skips the next one', async () => {

@@ -254,11 +254,15 @@ export class Prober {
       const readOptions = {
         onPayload: (/** @type {any} */ data) => rememberResetReading(account, 'claude', { reset: parseResetStatus(data?.cedar_ember) }),
       };
-      let usage = await this._withTimeout(this.probeFn(account.credential, account.routing ?? null, readOptions));
+      const read = () => {
+        const abort = new AbortController();
+        return this._withTimeout(this.probeFn(account.credential, account.routing ?? null, { ...readOptions, signal: abort.signal }), abort);
+      };
+      let usage = await read();
       if (usage?.status === 401) {
         // Token rejected: force refresh and retry once.
         await this.am.ensureTokenFresh(account.index, true);
-        usage = await this._withTimeout(this.probeFn(account.credential, account.routing ?? null, readOptions));
+        usage = await read();
       }
 
       if (!usage || usage.error) {
@@ -309,7 +313,8 @@ export class Prober {
     const now = Date.now();
     if (!missingIdentity && now - (this.profileReadAt.get(account) ?? -Infinity) < this.profileIntervalMs) return;
     this.profileReadAt.set(account, now);
-    const profile = await this._withTimeout(this.profileFn(account.credential, account.routing ?? null));
+    const abort = new AbortController();
+    const profile = await this._withTimeout(this.profileFn(account.credential, account.routing ?? null, { signal: abort.signal }), abort);
     this.am.applyProfileData(account.index, profile);
   }
 
@@ -406,11 +411,18 @@ export class Prober {
     return row;
   }
 
-  _withTimeout(promise) {
+  /**
+   * The read, or null once timeoutMs passes. Given the read's AbortController,
+   * a read that times out is also cancelled, so a fleet cycle never moves on to
+   * another account while this one's request is still open.
+   * @param {Promise<any>} promise
+   * @param {AbortController|null} [abort]
+   */
+  _withTimeout(promise, abort = null) {
     return Promise.race([
       promise,
       new Promise(resolve => {
-        const t = setTimeout(() => resolve(null), this.timeoutMs);
+        const t = setTimeout(() => { resolve(null); abort?.abort(new Error('probe timed out')); }, this.timeoutMs);
         t.unref?.();
       }),
     ]);
