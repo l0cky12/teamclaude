@@ -15,7 +15,7 @@ import { configIndexFor, managerAccountFor, markAccountRemoved, markAccountAdded
 import { PROVIDERS, providerOf, isSubscriptionAccount, upstreamFor } from './provider.js';
 import { mintAccountId } from './account-id.js';
 import { ACCOUNT_REFUSAL_CODES } from './account-refusal.js';
-import { formatPercent, heldFableResets, heldResetCredits, showSessionRow, showWeeklyRow, unavailableLine } from './status-renderer.js';
+import { formatPercent, heldFableResets, heldResetCredits, rateLimitedProbeLines, showSessionRow, showWeeklyRow, unavailableLine } from './status-renderer.js';
 import { cacheUsageLabel, cacheUsageState } from './usage-label.js';
 import { statusLabel } from './error-type.js';
 import { resolveMaxUsage, resolveMaxSpendMinor, switchThresholdDiffs, modelLabel, EFFORT_SEP } from './model.js';
@@ -1975,8 +1975,12 @@ export class TUI {
     this._probing = true;
     this._addLog(`Refreshing quota on ${n} account${n === 1 ? '' : 's'}...`);
     try {
-      await this.probeQuota();
+      // The hook answers with the probe's status, so an account waiting out a
+      // 429 is named with when it can be read again rather than left to look
+      // refreshed.
+      const probe = await this.probeQuota();
       this._addLog('Quota refresh complete');
+      for (const line of rateLimitedProbeLines(probe)) this._addLog(`Quota ${line}`);
     } catch (e) {
       this._addLog(`Quota refresh failed: ${e.message}`);
     } finally {

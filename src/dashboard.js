@@ -15,7 +15,7 @@
 // operator/OAuth-derived, but they still never reach innerHTML.
 
 import { createHash } from 'node:crypto';
-import { UNAVAILABLE_TEXT, RESET_CREDIT_MAX_AGE_MS, outsideSpendText, forecastText, fleetForecastText, showSessionRow, showWeeklyRow, creditText } from './status-renderer.js';
+import { UNAVAILABLE_TEXT, RESET_CREDIT_MAX_AGE_MS, outsideSpendText, forecastText, fleetForecastText, showSessionRow, showWeeklyRow, creditText, probeRetryAt, clockText } from './status-renderer.js';
 import { USAGE_WINDOWS } from './client-usage.js';
 import { EVENT_LOG_CAPACITY } from './event-log.js';
 import { CREDIT_EXPIRY_WINDOW_MS } from './codex-reset-credits.js';
@@ -130,10 +130,79 @@ export function refreshQuotaRequest(account, key) {
   };
 }
 
-/** @param {any} res */
-export function refreshQuotaOutcome(res) {
-  if (!res || !res.ok) return { kind: 'error', text: 'quota refresh failed' + (res && res.error ? ': ' + res.error : '') };
-  return { kind: 'ok', text: 'quota refreshed' };
+// What a refresh button's answer says. A 429 from the usage endpoint (the
+// probe's 502 carrying "HTTP 429: …") and the server's own refusal while the
+// account waits one out (a 409, "rate limited; try again at 09:02") are a
+// delay, not a failure: yellow, with the time when one is known. Those carry
+// `rateLimited`, so the page can drop the note once the account's probe row
+// says the same thing (accountNotes).
+/** @param {any} res  the JSON body @param {number} [httpStatus] */
+export function refreshQuotaOutcome(res, httpStatus) {
+  if (res && res.ok) return { kind: 'ok', text: 'quota refreshed' };
+  var error = res && res.error ? String(res.error) : '';
+  var retry = res && typeof res.retryAt === 'number' && isFinite(res.retryAt) ? res.retryAt : null;
+  if (retry != null || (httpStatus === 409 && /^rate limited\b/i.test(error)) || /^HTTP 429\b/.test(error)) {
+    var said = /try again at ([0-9]{1,2}:[0-9]{2}(?: ?[AP]M)?)/i.exec(error);
+    var when = retry != null ? clockText(retry) : said ? said[1] : null;
+    return { kind: 'warn', text: 'Rate limited · ' + (when ? 'retrying at ' + when : 'try again later'), rateLimited: true };
+  }
+  return { kind: 'error', text: 'quota refresh failed' + (error ? ': ' + error : '') };
+}
+
+// When the account's quota was last read, from any window that states it
+// (epoch ms), or null when none does. The bars a rate limit leaves on screen
+// are this old.
+/** @param {any} account */
+export function lastQuotaReadAt(account) {
+  var q = (account && account.quota) || {};
+  /** @type {number|null} */
+  var best = null;
+  ['unified5hSeenAt', 'unified7dSeenAt', 'unified7dFableSeenAt', 'unified7dSonnetSeenAt'].forEach(function (k) {
+    var t = q[k];
+    if (typeof t === 'number' && isFinite(t) && (best == null || t > best)) best = t;
+  });
+  return best;
+}
+
+// The yellow line an account carries while its probe row waits out a 429
+// (probeRetryAt): when the next read may go, and how old the bars still drawn
+// are. Null when the account is not rate limited, so a red error is never
+// replaced by anything but this.
+/** @param {any} account @param {any} probeEntry @param {number} [now] */
+export function quotaProbeNote(account, probeEntry, now) {
+  var at = now == null ? Date.now() : now;
+  var retry = probeRetryAt(probeEntry, at);
+  if (retry == null) return null;
+  var read = lastQuotaReadAt(account);
+  return {
+    kind: 'warn', retryAt: retry, rateLimited: true,
+    text: 'Rate limited · retrying at ' + clockText(retry) + (read != null ? ' · last read ' + fmtAgo(read, at) : ''),
+  };
+}
+
+// The Refresh quota button as it stands: busy while the probe reads the
+// account, greyed out with the time it works again while a 429 is waited
+// out (the server would refuse it with a 409 until then), else live.
+/** @param {any} probeEntry @param {number} [now] */
+export function refreshQuotaButtonState(probeEntry, now) {
+  if (probeEntry && probeEntry.status === 'running') return { disabled: true, text: 'Refreshing…', title: null };
+  var retry = probeRetryAt(probeEntry, now);
+  if (retry != null) {
+    var when = clockText(retry);
+    return { disabled: true, text: 'Refresh at ' + when, title: 'Rate limited: the usage endpoint can be read again at ' + when };
+  }
+  return { disabled: false, text: 'Refresh quota', title: null };
+}
+
+// The notes under an account, in order: the rate-limit line from its probe
+// row, then the last action's result. A button's own rate-limit answer goes
+// once the probe row says it, rather than saying it twice.
+/** @param {any} cardNote  cardNoteFor() @param {any} probeNote  quotaProbeNote() */
+export function accountNotes(cardNote, probeNote) {
+  var out = [];
+  if (probeNote) out.push(probeNote);
+  if (cardNote && !(probeNote && cardNote.rateLimited)) out.push(cardNote);
+  return out;
 }
 
 // How many free rate-limit resets a Codex account has left, as the page shows
@@ -1994,12 +2063,17 @@ export function meterTone(used) {
 }
 
 // One quota column: its label, the fraction used and left (null when the
-// window has not reported), when it resets, and its tone.
-/** @param {string} label @param {any} utilization @param {any} resetAt */
-export function quotaMeter(label, utilization, resetAt) {
+// window has not reported), when it resets, its tone, and when it was read.
+/** @param {string} label @param {any} utilization @param {any} resetAt @param {any} [seenAt]  epoch ms the reading was taken */
+export function quotaMeter(label, utilization, resetAt, seenAt) {
   var known = utilization != null && isFinite(Number(utilization));
   var used = known ? Math.max(0, Math.min(1, Number(utilization))) : null;
-  return { label: label, used: used, left: used == null ? null : 1 - used, resetAt: resetAt == null ? null : resetAt, tone: meterTone(used) };
+  /** @type {{ label: string, used: number|null, left: number|null, resetAt: any, tone: string, seenAt?: number, note?: string }} */
+  var m = { label: label, used: used, left: used == null ? null : 1 - used, resetAt: resetAt == null ? null : resetAt, tone: meterTone(used) };
+  // When the reading was taken, where the window states it: the bars a
+  // failed or rate-limited read leaves on screen say how old they are.
+  if (known && typeof seenAt === 'number' && isFinite(seenAt)) m.seenAt = seenAt;
+  return m;
 }
 
 // An old, spent reading stops hiding an account once its window resets.
@@ -2059,8 +2133,15 @@ export function accountMeters(account, fable, now) {
         else extra.push(quotaMeter('7-day ' + r.label, r.utilization, r.resetAt));
       });
     }
-    if (otherPlan ? q.unified5h != null : showSessionRow(q)) slots[1] = quotaMeter('5-hour limit', q.unified5h, q.unified5hReset);
-    if (showWeeklyRow(q)) slots[2] = quotaMeter(q.planPeriod === 'monthly' ? 'Monthly limit' : '7-day limit', q.unified7d, q.unified7dReset);
+    if (otherPlan ? q.unified5h != null : showSessionRow(q)) {
+      slots[1] = quotaMeter('5-hour limit', q.unified5h, q.unified5hReset, q.unified5hSeenAt);
+      // The server drops a session reading the moment its window resets and
+      // waits for the next one, while the plan's word that it meters a
+      // session window stays. So no reading on a plan known to have one is a
+      // window that reset since it was last read, not one never read.
+      if (q.unified5h == null && q.sessionWindowStated === true) slots[1].note = SESSION_RESET_TEXT;
+    }
+    if (showWeeklyRow(q)) slots[2] = quotaMeter(q.planPeriod === 'monthly' ? 'Monthly limit' : '7-day limit', q.unified7d, q.unified7dReset, q.unified7dSeenAt);
     // Show usable session capacity: a fresh session cannot bypass an empty
     // weekly bucket. Keep upstream's reading intact for routing and persistence.
     var weekly = [slots[0], slots[2]].filter(function (m) { return exhaustedMeter(m, at); });
@@ -2595,8 +2676,8 @@ export function isCurrentAccount(account, status) {
  * @typedef {{ cls: string, text: string, title: string|null }} QuotaChip
  * @typedef {'switch'|'refresh'|'reset'} QuotaAction
  * @typedef {{ kind: 'in'|'back'|'note'|'none', at: number|null, text: string|null }} QuotaReset
- * @typedef {{ label: string, ownLabel: string|null, left: number|null, tone: string, exhausted: boolean, reset: QuotaReset }} QuotaCell
- * @typedef {{ key: string, name: string, account: any, current: boolean, exhausted: boolean, backAt: number|null, backLabel: string|null, chips: QuotaChip[], quiet: QuotaChip[], sub: { tone: string, text: string, lead: string }, cells: Array<QuotaCell|null>, extra: QuotaCell[], text: string|null, facts: Array<[string, string, string]>, use: { req: number, tok: number, last: any }, actions: QuotaAction[], drawerActions: QuotaAction[], refreshing: boolean, resetsLeft: number|null, resetsExpiry: number|null }} QuotaRow
+ * @typedef {{ label: string, ownLabel: string|null, left: number|null, tone: string, exhausted: boolean, reset: QuotaReset, seenAt: number|null }} QuotaCell
+ * @typedef {{ key: string, name: string, account: any, current: boolean, exhausted: boolean, backAt: number|null, backLabel: string|null, chips: QuotaChip[], quiet: QuotaChip[], sub: { tone: string, text: string, lead: string }, cells: Array<QuotaCell|null>, extra: QuotaCell[], text: string|null, facts: Array<[string, string, string]>, use: { req: number, tok: number, last: any }, actions: QuotaAction[], drawerActions: QuotaAction[], refreshing: boolean, refreshButton: { disabled: boolean, text: string, title: string|null }, probeNote: { kind: string, text: string, retryAt: number, rateLimited: boolean }|null, resetsLeft: number|null, resetsExpiry: number|null }} QuotaRow
  * @typedef {{ key: string|number, dir: 'ascending'|'descending' }} QuotaSort
  */
 
@@ -2623,6 +2704,7 @@ export function quotaCell(meter, columnLabel, now) {
   return {
     label: meter.label, ownLabel: columnLabel != null && meter.label !== columnLabel ? meter.label : null,
     left: meter.left, tone: meter.tone, exhausted: spent, reset: reset,
+    seenAt: typeof meter.seenAt === 'number' ? meter.seenAt : null,
   };
 }
 
@@ -2751,6 +2833,8 @@ export function quotaRow(account, ctx) {
     use: { req: u.totalRequests || 0, tok: accountTokens(u), last: u.lastUsed == null ? null : u.lastUsed },
     actions: actions, drawerActions: drawerActions,
     refreshing: !!c.probe && c.probe.status === 'running',
+    refreshButton: refreshQuotaButtonState(c.probe, at),
+    probeNote: quotaProbeNote(a, c.probe, at),
     resetsLeft: resetsLeft, resetsExpiry: codexResetExpiry(a, at),
   };
 }
@@ -4065,6 +4149,9 @@ export const RESET_ALERT_NEW_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long an action's result stays above its account card. */
 export const CARD_NOTE_MAX_AGE_MS = 60 * 1000;
 
+/** What a 5-hour meter says in place of a figure once its window has reset unread. A page constant too: see SHARED_CONSTS. */
+export const SESSION_RESET_TEXT = 'Reset · not read since';
+
 /** What a reset with no readable verdict says. A page constant too: see SHARED_CONSTS. */
 export const REDEEM_UNCERTAIN_TEXT = 'no answer to the reset; it may still have gone through. Refresh quota to check before trying again.';
 
@@ -4074,7 +4161,7 @@ const SHARED_HELPERS = [
   probeIntervalOptions, probeIntervalRequest, probeIntervalOutcome, instanceNameRequest, instanceNameOutcome, instanceAddressRequest, instanceAddressOutcome, linkSelfWithAddress, selfInstanceLabel, updateRequest, updateRowView, updateOutcome,
   passwordLoginRequest, passwordLoginOutcome, dashboardLoginRequest, dashboardLoginOutcome,
   outsideSpendHideRequest, outsideSpendHideOutcome, outsideSpendText, forecastText, fleetForecastText, showSessionRow, showWeeklyRow, callerCan, callerNotice, cardNoteKey, accountEmailLine, cardNoteFor, backendQuotaRows,
-  canRefreshQuota, refreshQuotaRequest, refreshQuotaOutcome, creditText,
+  canRefreshQuota, refreshQuotaRequest, refreshQuotaOutcome, lastQuotaReadAt, quotaProbeNote, refreshQuotaButtonState, accountNotes, probeRetryAt, clockText, creditText,
   codexResetsLeft, codexResetsSummary, canRedeemReset, redeemResetRequest, redeemResetOutcome, resetClickStep,
   codexResetExpiry, shortDate, resetsLeftText, resetCreditAlerts,
   meterTone, quotaMeter, exhaustedMeter, fableLabel, accountMeters, accountQuotaExhausted, poolSummary, accountGroup, groupLabel, providerTabs,
@@ -4106,6 +4193,7 @@ const SHARED_CONSTS = [
   `var THRESHOLD_BUCKET_LABELS = ${JSON.stringify(THRESHOLD_BUCKET_LABELS)};`,
   `var USAGE_VIEWS = ${JSON.stringify(USAGE_VIEWS)};`,
   `var CARD_NOTE_MAX_AGE_MS = ${CARD_NOTE_MAX_AGE_MS};`,
+  `var SESSION_RESET_TEXT = ${JSON.stringify(SESSION_RESET_TEXT)};`,
   `var REDEEM_UNCERTAIN_TEXT = ${JSON.stringify(REDEEM_UNCERTAIN_TEXT)};`,
   `var LOG_KINDS = ${JSON.stringify(LOG_KINDS)};`,
   `var ACCOUNT_STATES = ${JSON.stringify(ACCOUNT_STATES)};`,
@@ -5342,14 +5430,15 @@ ${SHARED_HELPERS}
     if (!m) { box.appendChild(el('div', 'mt', '—')); return box; }
     var top = el('div', 'mt');
     top.appendChild(el('span', '', m.label));
-    top.appendChild(el('b', m.tone === 'unknown' ? '' : m.tone, m.left == null ? '?' : pctText(m.left) + ' left'));
+    top.appendChild(el('b', m.tone === 'unknown' ? '' : m.tone, meterFigure(m.left, m.note)));
+    if (typeof m.seenAt === 'number') top.title = m.label + readAgeText(m.seenAt).replace(/^,/, ':');
     box.appendChild(top);
     var bar = el('div', 'bar');
     var fill = el('i', m.tone === 'warn' || m.tone === 'bad' ? m.tone : '');
     fill.style.width = (m.left == null ? 0 : m.left * 100) + '%';
     bar.appendChild(fill);
     box.appendChild(bar);
-    box.appendChild(el('div', 'rs', m.note || resetText(m.resetAt)));
+    box.appendChild(el('div', 'rs', m.left == null && m.note ? '' : m.note || resetText(m.resetAt)));
     return box;
   }
 
@@ -5413,9 +5502,32 @@ ${SHARED_HELPERS}
   }
 
   function quotaRefreshButton(row, cls) {
-    var b = button(cls, row.refreshing ? 'Refreshing…' : 'Refresh quota', function () { doRefreshQuota(row.account, row.key, b); });
-    b.disabled = row.refreshing;
+    var st = row.refreshButton;
+    var b = button(cls, st.text, function () { doRefreshQuota(row.account, row.key, b); });
+    b.disabled = st.disabled;
+    if (st.title) b.title = st.title;
     return b;
+  }
+
+  // The figure a meter shows: what is left, or with no reading the meter's own
+  // word for why (a window that reset unread) before a bare "?".
+  function meterFigure(left, note) {
+    if (left != null) return pctText(left) + ' left';
+    return note || '?';
+  }
+
+  // A meter's hover text adds how old its reading is, where the window says.
+  function readAgeText(seenAt) {
+    return typeof seenAt === 'number' ? ', read ' + fmtAgo(seenAt) : '';
+  }
+
+  // The account's row of status.probe.accounts: the same order as
+  // status.accounts, with the name checked so a payload that ever differs does
+  // not pair an account with another's row.
+  function probeEntryFor(s, a) {
+    var list = (s.probe || {}).accounts || [];
+    var i = (s.accounts || []).indexOf(a);
+    return i >= 0 && list[i] && list[i].name === a.name ? list[i] : null;
   }
 
   function quotaSwitchButton(row, cls) {
@@ -5437,17 +5549,20 @@ ${SHARED_HELPERS}
     box.setAttribute('role', 'cell');
     if (!cell) { box.appendChild(el('div', 'q-none', '—')); return box; }
     var m = el('div', 'q-mtr' + (quotaTone(cell) ? ' ' + quotaTone(cell) : ''));
-    m.title = cell.label + ': ' + (cell.left == null ? 'no reading' : pctText(cell.left) + ' left') + (cell.reset.at ? ', resets ' + fmtClock(cell.reset.at) : '');
+    // A meter with no reading and a note of its own (a window that reset
+    // unread) says the note where the figure goes, and nothing under the bar.
+    var unread = cell.left == null && cell.reset.kind === 'note' ? cell.reset.text : null;
+    m.title = cell.label + ': ' + (cell.left == null ? unread || 'no reading' : pctText(cell.left) + ' left') + (cell.reset.at ? ', resets ' + fmtClock(cell.reset.at) : '') + readAgeText(cell.seenAt);
     m.appendChild(el('span', 'q-ml' + (cell.ownLabel ? ' own' : ''), cell.label));
     // "left" is spelled out: a bare "100%" beside a full bar reads as usage, and
     // the bar counts down from full as the window is spent.
-    m.appendChild(el('span', 'q-mp mono', quotaPct(cell.left) + (cell.left == null ? '' : ' left')));
+    m.appendChild(el('span', 'q-mp' + (unread ? '' : ' mono'), unread || quotaPct(cell.left) + (cell.left == null ? '' : ' left')));
     var bar = el('span', 'q-bar');
     var fill = el('i', quotaTone(cell));
     fill.style.width = (cell.left == null ? 0 : cell.left * 100) + '%';
     bar.appendChild(fill);
     m.appendChild(bar);
-    m.appendChild(el('span', 'q-mr mono', quotaResetText(cell)));
+    m.appendChild(el('span', 'q-mr mono', unread ? '' : quotaResetText(cell)));
     box.appendChild(m);
     return box;
   }
@@ -5456,8 +5571,9 @@ ${SHARED_HELPERS}
   function quotaBigMeter(cell) {
     var box = el('div', 'q-bm' + (quotaTone(cell) ? ' ' + quotaTone(cell) : ''));
     box.appendChild(el('div', 'q-bml', cell.label));
-    var p = el('div', 'q-bmp mono', quotaPct(cell.left));
-    p.appendChild(el('span', '', cell.left == null ? ' no reading yet' : ' left'));
+    var unread = cell.left == null && cell.reset.kind === 'note' ? cell.reset.text : null;
+    var p = el('div', 'q-bmp mono', unread ? '' : quotaPct(cell.left));
+    p.appendChild(el('span', '', unread || (cell.left == null ? ' no reading yet' : ' left')));
     box.appendChild(p);
     var bar = el('span', 'q-bar');
     var fill = el('i', quotaTone(cell));
@@ -5465,7 +5581,7 @@ ${SHARED_HELPERS}
     bar.appendChild(fill);
     box.appendChild(bar);
     var lines = [];
-    if (cell.reset.kind === 'note') lines.push(cell.reset.text);
+    if (cell.reset.kind === 'note') { if (!unread) lines.push(cell.reset.text); }
     else if (cell.reset.at) {
       lines.push((cell.reset.kind === 'back' ? 'Back ' : 'Resets ') + fmtClock(cell.reset.at));
       lines.push('in ' + fmtUntil((cell.reset.at - Date.now()) / 1000));
@@ -5529,8 +5645,9 @@ ${SHARED_HELPERS}
     if (row.sub.text) who.appendChild(sub);
     var u = row.use;
     who.appendChild(el('div', 'q-useinline mono', u.req + ' req · ' + fmtNum(u.tok) + ' tok' + (u.last != null ? ' · last ' + fmtAgo(u.last) : '')));
-    var cn = cardNoteFor(cardNotes, row.key, Date.now());
-    if (cn) who.appendChild(el('div', 'cardnote ' + cn.kind, cn.text));
+    accountNotes(cardNoteFor(cardNotes, row.key, Date.now()), row.probeNote).forEach(function (n) {
+      who.appendChild(el('div', 'cardnote ' + n.kind, n.text));
+    });
     el0.appendChild(who);
 
     // An account with no reading in any column says so once, across all of
@@ -5813,8 +5930,9 @@ ${SHARED_HELPERS}
       card.appendChild(badges);
     }
     if (model.why) card.appendChild(el('div', 'blocked', model.why));
-    var cn = cardNoteFor(cardNotes, key, Date.now());
-    if (cn) card.appendChild(el('div', 'cardnote ' + cn.kind, cn.text));
+    accountNotes(cardNoteFor(cardNotes, key, Date.now()), quotaProbeNote(a, probeEntryFor(s, a))).forEach(function (n) {
+      card.appendChild(el('div', 'cardnote ' + n.kind, n.text));
+    });
     var fileHint = fileSignInHint(a);
     if (fileHint) card.appendChild(el('div', 'cardnote warn', fileHint));
 
@@ -9128,8 +9246,8 @@ ${SHARED_HELPERS}
   // poll the caller starts shows it: re-rendering the stale status here would
   // rebuild the row and re-enable a switch button that must stay disabled
   // until the poll reports the switch.
-  function cardNote(key, kind, text, now) {
-    cardNotes[key] = { kind: kind, text: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' · ' + text, at: Date.now() };
+  function cardNote(key, kind, text, now, rateLimited) {
+    cardNotes[key] = { kind: kind, text: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' · ' + text, at: Date.now(), rateLimited: !!rateLimited };
     if (now && lastStatus) render(lastStatus);
   }
 
@@ -9511,15 +9629,20 @@ ${SHARED_HELPERS}
     btn.disabled = true;
     btn.textContent = 'Refreshing…';
     var r = refreshQuotaRequest(account, localStorage.getItem(KEY));
+    var httpStatus = 0;
     fetch(at(r.url), r.init)
       .then(function (res) {
         if (res.status === 401) { localStorage.removeItem(KEY); showKeybox(); return null; }
+        httpStatus = res.status;
         return res.json().catch(function () { return { ok: false, error: 'status ' + res.status }; });
       })
       .then(function (json) {
         if (!json) return;
-        var out = refreshQuotaOutcome(json);
-        cardNote(noteKey, out.kind, out.text, false);
+        // A rate limit is a delay, said in yellow (refreshQuotaOutcome); the
+        // poll then picks up the probe row's retry time, which greys the
+        // button out until then.
+        var out = refreshQuotaOutcome(json, httpStatus);
+        cardNote(noteKey, out.kind, out.text, false, out.rateLimited);
         poll();
       })
       .catch(function (e) { cardNote(noteKey, 'error', 'quota refresh failed: ' + e.message, true); });

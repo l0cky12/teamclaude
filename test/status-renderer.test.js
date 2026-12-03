@@ -732,7 +732,7 @@ test('the dashboard card draws its Session row by the same rule', () => {
   const html = renderDashboardHtml();
   assert.ok(html.includes(showSessionRow.toString()), 'the page carries the shared helper');
   // A row's meters come from accountMeters, which owns the 5-hour column.
-  assert.match(html, /showSessionRow\(q\)\) slots\[1\] = quotaMeter\('5-hour limit'/);
+  assert.match(html, /showSessionRow\(q\)\) \{\s*slots\[1\] = quotaMeter\('5-hour limit'/);
   assert.equal(html.split("quotaMeter('5-hour limit'").length, 2, 'and no 5-hour meter drawn outside it');
   const quota = { unified5h: null, unified7d: 0.4, sessionWindowStated: false };
   assert.equal(accountMeters({ provider: 'anthropic', quota }).slots[1], null);
