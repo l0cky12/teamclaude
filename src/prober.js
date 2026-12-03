@@ -9,7 +9,7 @@
 
 import { fetchUsage } from './oauth.js';
 import { parseResetStatus } from './claude-resets.js';
-import { rememberResetReading } from './reset-readings.js';
+import { rememberResetReading, resetReading } from './reset-readings.js';
 import { fetchBackendQuota, hasBackendQuota } from './backend-quota.js';
 import { providerOf } from './provider.js';
 import { fetchCodexUsage } from './codex-usage.js';
@@ -32,6 +32,34 @@ export const PROFILE_RECHECK_MS = 60 * 60 * 1000;
 // together make the usage endpoint answer 429 for all of them (#73).
 export const PROBE_CONCURRENCY = 3;
 export const PROBE_JITTER_MS = 500;
+
+// How long the probe leaves an Anthropic account alone after the usage
+// endpoint answers 429 without a usable Retry-After: one minute, doubling on
+// each 429 in a row, up to half an hour. The endpoint's limit is small and does
+// not clear while requests keep arriving, so asking again on the next cycle or
+// click keeps an account at "no reading" for as long as the probe runs.
+export const USAGE_BACKOFF_BASE_MS = 60_000;
+export const USAGE_BACKOFF_MAX_MS = 30 * 60_000;
+
+/**
+ * The backoff for the nth 429 in a row (n >= 1).
+ * @param {number} step
+ * @returns {number}
+ */
+export function usageBackoffMs(step) {
+  return Math.min(USAGE_BACKOFF_BASE_MS * 2 ** Math.max(0, step - 1), USAGE_BACKOFF_MAX_MS);
+}
+
+/**
+ * The wall-clock minute a caller may try again, rounded up so that trying at
+ * the minute shown is never still too early.
+ * @param {number} at  epoch ms
+ * @returns {string}  HH:MM, server local time
+ */
+export function retryClock(at) {
+  const d = new Date(Math.ceil(at / 60_000) * 60_000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
 
 function clampInterval(ms) {
   return ms > 0 ? Math.min(ms, MAX_PROBE_INTERVAL_MS) : 0;
@@ -74,8 +102,15 @@ export class Prober {
   // `config` is the SHARED config object, not a snapshot: `probeDisabledAccounts`
   // is read off it per cycle, so a TUI toggle or a reload applies on the next
   // probe without a reschedule.
-  constructor(accountManager, { intervalMs = 0, probeFn = fetchUsage, codexProbeFn = fetchCodexUsage, grokProbeFn = fetchGrokUsage, codexCreditsFn = fetchResetCreditDetails, profileFn = null, profileIntervalMs = PROFILE_RECHECK_MS, backendFn = fetchBackendQuota, timeoutMs = 10_000, jitterMs = () => Math.random() * PROBE_JITTER_MS, config = null, log = (/** @type {string} */ line) => console.log(line) } = {}) {
+  constructor(accountManager, { intervalMs = 0, probeFn = fetchUsage, codexProbeFn = fetchCodexUsage, grokProbeFn = fetchGrokUsage, codexCreditsFn = fetchResetCreditDetails, profileFn = null, profileIntervalMs = PROFILE_RECHECK_MS, backendFn = fetchBackendQuota, timeoutMs = 10_000, jitterMs = () => Math.random() * PROBE_JITTER_MS, config = null, now = Date.now, log = (/** @type {string} */ line) => console.log(line) } = {}) {
     this.am = accountManager;
+    // The clock the usage-endpoint backoff is judged against; tests pin it.
+    this.now = now;
+    // Anthropic accounts the usage endpoint answered 429: when the probe may
+    // ask again, and how many 429s in a row led there (the backoff step). By
+    // account object, as _creditReadFailedAt is: names are not unique.
+    /** @type {WeakMap<object, { until: number, step: number }>} */
+    this._usageBackoff = new WeakMap();
     /** @type {{ probeDisabledAccounts?: boolean } | null} */
     this.config = config;
     this.intervalMs = clampInterval(intervalMs);
@@ -147,8 +182,11 @@ export class Prober {
     this.lastRunStartedAt = Date.now();
     this.nextRunAt = this.intervalMs > 0 ? this.lastRunStartedAt + this.intervalMs : null;
     try {
-      const accounts = this.am.accounts.filter(account =>
-        this._probeable(account) && probeApplicable(account));
+      // Which accounts this cycle reads: in rotation, with a quota the probe
+      // can read, and not waiting out a 429.
+      const eligible = (/** @type {any} */ account) =>
+        this._probeable(account) && probeApplicable(account) && this.usageRetryAt(account) == null;
+      const accounts = this.am.accounts.filter(eligible);
       // A few workers draw from one queue, so at most PROBE_CONCURRENCY reads
       // are open at once. Each read still goes through probeAccount, so a card's
       // refresh of the same account joins it rather than doubling it.
@@ -158,9 +196,9 @@ export class Prober {
           const account = accounts[next++];
           const wait = this.jitterMs();
           if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
-          // The queue can take a while, so ask again: an account disabled, or
-          // whose sign-in was rejected, while it waited is no longer read.
-          if (!this._probeable(account) || !probeApplicable(account)) continue;
+          // The queue can take a while, so ask again: an account disabled, whose
+          // sign-in was rejected, or rate limited while it waited is not read.
+          if (!eligible(account)) continue;
           await this.probeAccount(account);
         }
       };
@@ -229,10 +267,43 @@ export class Prober {
     if (!probeApplicable(account)) return { probed: false, reason: 'this account has no quota the probe can read' };
     if (account.disabled) return { probed: false, reason: 'the account is disabled' };
     if (!this._probeable(account)) return { probed: false, reason: 'upstream rejected its refresh token; sign in again' };
+    const retryAt = this.usageRetryAt(account);
+    if (retryAt != null) return { probed: false, reason: `rate limited; try again at ${retryClock(retryAt)}` };
     // The probe's own record, not accountStatus: that map is keyed by name,
     // and a namesake (a Claude and a Codex account on one email) probed at the
     // same moment would overwrite it before this read.
     return { probed: true, status: await this.probeAccount(account) };
+  }
+
+  /**
+   * When the probe may next read this Anthropic account's usage, or null when
+   * nothing holds it back. Two sources, both for the same endpoint and token:
+   * the probe's own 429 backoff, and a Retry-After the banked-resets reader
+   * (claude-resets.js) recorded, since it reads the same endpoint too.
+   * @param {any} account
+   * @returns {number|null}  epoch ms
+   */
+  usageRetryAt(account) {
+    if (!this._isProbeTarget(account)) return null;
+    const now = this.now();
+    const own = this._usageBackoff.get(account)?.until ?? 0;
+    const shared = resetReading(account)?.retryAt ?? 0;
+    const until = Math.max(own, Number.isFinite(shared) ? shared : 0);
+    return until > now ? until : null;
+  }
+
+  /**
+   * Record a 429 from the usage endpoint: wait for the later of the server's
+   * Retry-After and the next backoff step. Retry-After alone is not enough —
+   * it has been seen as 0, which would mean asking again at once.
+   * @param {any} account
+   * @param {number|null|undefined} retryAt
+   */
+  _noteUsage429(account, retryAt) {
+    const step = (this._usageBackoff.get(account)?.step ?? 0) + 1;
+    const backoffUntil = this.now() + usageBackoffMs(step);
+    const until = Number.isFinite(retryAt) ? Math.max(/** @type {number} */ (retryAt), backoffUntil) : backoffUntil;
+    this._usageBackoff.set(account, { until, step });
   }
 
   /** @param {any} account */
@@ -270,8 +341,12 @@ export class Prober {
 
       if (!usage || usage.error) {
         rememberResetReading(account, 'claude', usage ?? { error: 'probe timed out' });
+        const limited = usage?.status === 429;
+        if (limited) this._noteUsage429(account, usage.retryAt);
         // A refused usage read can be the lapsed plan itself; the profile says.
-        if (usage) await this._readProfile(account);
+        // A 429 says nothing about the plan, and the profile read would be one
+        // more upstream call while rate limited.
+        if (usage && !limited) await this._readProfile(account);
         const finishedAt = Date.now();
         return this._recordAccount(account, {
           status: usage?.error ? 'error' : 'timeout',
@@ -282,6 +357,7 @@ export class Prober {
         });
       }
 
+      this._usageBackoff.delete(account);
       this.am.applyUsageData(account.index, usage);
       await this._readProfile(account);
       const finishedAt = Date.now();
@@ -402,6 +478,9 @@ export class Prober {
           startedAt: iso(status?.startedAt),
           durationMs: status?.durationMs ?? null,
           error: status?.error || null,
+          // When an Anthropic account rate limited by the usage endpoint may be
+          // read again (epoch ms), or null when it is not held back.
+          retryAt: this.usageRetryAt(account),
         };
       }),
     };

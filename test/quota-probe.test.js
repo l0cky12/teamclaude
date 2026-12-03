@@ -703,6 +703,26 @@ test('an account disabled while it waits in a fleet cycle is not read', async ()
   assert.deepEqual(held.read, ['t-a', 't-b', 't-c', 't-e']);
 });
 
+test('an account rate limited while it waits in a fleet cycle is not read again', async () => {
+  const names = ['a', 'b', 'c', 'd', 'e'];
+  const am = new AccountManager(names.map(name => oauth(name)), 0.98);
+  const held = heldReads();
+  const probeFn = async (/** @type {string} */ credential, /** @type {any} */ routing, /** @type {any} */ opts) => {
+    if (credential === 't-e') { held.read.push(credential); return { error: 'HTTP 429', status: 429 }; }
+    return held.probeFn(credential, routing, opts);
+  };
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn, log: () => {} });
+  const cycle = prober.probeAll();
+  await settle();
+  // 'e' is still queued; a card's refresh reads it now and gets a 429.
+  await prober.probeOne(am.accounts[4]);
+  held.pending.splice(0).forEach(release => release());
+  await settle();
+  held.pending.splice(0).forEach(release => release());
+  await cycle;
+  assert.deepEqual(held.read, ['t-a', 't-b', 't-c', 't-e', 't-d'], "the cycle left 'e' to its backoff");
+});
+
 test('probeDisabledAccounts still reads an account disabled while it waits in a fleet cycle', async () => {
   const names = ['a', 'b', 'c', 'd'];
   const am = new AccountManager(names.map(name => oauth(name)), 0.98);
