@@ -57,6 +57,7 @@ test('a probed Grok account at the switch threshold rotates to the next one', as
   assert.equal(probeApplicable(am.accounts[0]), true);
   const end = Date.now() + 3 * 24 * 3600_000;
   const prober = new Prober(am, {
+    jitterMs: () => 0,
     log: () => {},
     grokProbeFn: async (/** @type {any} */ account) => normalizeGrokBilling({
       config: { creditUsagePercent: account.name === 'a' ? 95 : 20, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', end: new Date(end).toISOString() } },

@@ -21,7 +21,7 @@ function setup(accounts, answer) {
   const clock = { t: Date.now() };
   const calls = [];
   const probeFn = async cred => { calls.push(cred); return answer(cred, clock.t); };
-  const prober = new Prober(am, { intervalMs: 0, probeFn, now: () => clock.t, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn, now: () => clock.t, log: () => {} });
   return { am, clock, calls, prober };
 }
 
@@ -131,6 +131,7 @@ test('a 429 skips the profile read; any other refusal still makes it', async () 
     const am = new AccountManager([oauth('a')], 0.98);
     let profileReads = 0;
     const prober = new Prober(am, {
+      jitterMs: () => 0,
       intervalMs: 0, probeFn: async () => answer, now: () => Date.now(), log: () => {},
       profileFn: async () => { profileReads++; return null; },
     });

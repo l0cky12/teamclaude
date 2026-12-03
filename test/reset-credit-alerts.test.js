@@ -143,6 +143,7 @@ test('a probe reads the credit rows only when its count holds a credit the dates
   let rowReads = 0;
   const expiry = Date.now() + 10 * DAY;
   const prober = new Prober(am, {
+    jitterMs: () => 0,
     intervalMs: 0,
     codexProbeFn: async () => usage(available),
     codexCreditsFn: async () => { rowReads++; return { credits: Array.from({ length: available }, () => row(expiry)) }; },
@@ -167,6 +168,7 @@ test('a probe reads the credit rows only when its count holds a credit the dates
 test('a failed credit-row read leaves the probe ok and the dates unknown', async () => {
   const am = new AccountManager([codex('a')], 0.98);
   const prober = new Prober(am, {
+    jitterMs: () => 0,
     intervalMs: 0,
     codexProbeFn: async () => usage(1),
     codexCreditsFn: async () => ({ error: 'HTTP 500' }),
@@ -182,6 +184,7 @@ test('a failed credit-row read is not retried on every probe, only after the ret
   let rowReads = 0;
   let fail = true;
   const prober = new Prober(am, {
+    jitterMs: () => 0,
     intervalMs: 0,
     codexProbeFn: async () => usage(1),
     codexCreditsFn: async () => { rowReads++; return fail ? { error: 'HTTP 429', status: 429 } : { credits: [row(Date.now() + 10 * DAY)] }; },

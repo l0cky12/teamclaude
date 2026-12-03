@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeUsageBucket, findScopedWeeklyLimit, normalizeUsagePayload } from '../src/oauth.js';
+import { normalizeUsageBucket, findScopedWeeklyLimit, normalizeUsagePayload, fetchUsage } from '../src/oauth.js';
 import { AccountManager, isFableModel, parseRequestModel } from '../src/account-manager.js';
 import { Prober, MAX_PROBE_INTERVAL_MS, probeApplicable } from '../src/prober.js';
 
@@ -272,7 +272,7 @@ test('prober probes oauth accounts and applies the usage data', async () => {
   const am = new AccountManager([oauth('a')], 0.98);
   let calls = 0;
   const probeFn = async () => { calls++; return { fiveHour: { utilization: 0.1, resetAt: 1000 }, sevenDay: { utilization: 0.2, resetAt: 2000 } }; };
-  const prober = new Prober(am, { intervalMs: 0, probeFn, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn, log: () => {} });
   await prober.probeAll();
   assert.equal(calls, 1);
   assert.equal(am.accounts[0].quota.unified5h, 0.1);
@@ -282,6 +282,7 @@ test('prober probes oauth accounts and applies the usage data', async () => {
 test('prober learns missing quota tier metadata with the first quota refresh', async () => {
   const am = new AccountManager([oauth('a')], 0.98);
   const prober = new Prober(am, {
+    jitterMs: () => 0,
     intervalMs: 0,
     probeFn: async () => ({ sevenDay: { utilization: 0.2, resetAt: 2000 } }),
     profileFn: async () => ({
@@ -303,6 +304,7 @@ test('a probe reads the profile once for an account with a tier but no email, an
   const am = new AccountManager([oauth('work', { rateLimitTier: 'default_claude_max_20x' })], 0.98);
   let profileReads = 0;
   const prober = new Prober(am, {
+    jitterMs: () => 0,
     intervalMs: 0,
     probeFn: async () => ({ sevenDay: { utilization: 0.2, resetAt: 2000 } }),
     profileFn: async () => { profileReads++; return { email: 'me@example.com', rateLimitTier: 'default_claude_max_20x' }; },
@@ -340,7 +342,7 @@ test('prober never sends a third-party key to the Anthropic usage endpoint', asy
   // Stubbed: the real read would leave the test suite for the network.
   const backendRead = [];
   const backendFn = async (account) => { backendRead.push(account.name); return { error: 'stub' }; };
-  await new Prober(am, { intervalMs: 0, probeFn, backendFn, log: () => {} }).probeAll();
+  await new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn, backendFn, log: () => {} }).probeAll();
 
   assert.deepEqual(probed, ['t-claude']);
   assert.deepEqual(backendRead, ['deepseek']);
@@ -356,7 +358,7 @@ test('a third-party backend reads not-applicable, not a pending probe', () => {
     oauth('claude'),
     { ...oauth('other'), upstream: 'https://api.example.invalid/anthropic' },
   ], 0.98);
-  const rows = new Prober(am, { intervalMs: 300_000, log: () => {} }).getStatus().accounts;
+  const rows = new Prober(am, { jitterMs: () => 0, intervalMs: 300_000, log: () => {} }).getStatus().accounts;
   assert.equal(rows[0].status, 'never');            // probed, just not yet
   assert.equal(rows[1].status, 'not-applicable');   // nothing to probe, ever
 });
@@ -373,7 +375,7 @@ test('probeApplicable agrees with the Prober for every kind of account', () => {
     { name: 'silent', type: 'apikey', apiKey: 'sk', upstream: 'https://api.example.invalid/anthropic' },
     { name: 'key', type: 'apikey', apiKey: 'sk' },
   ], 0.98);
-  const rows = new Prober(am, { intervalMs: 300_000, log: () => {} }).getStatus().accounts;
+  const rows = new Prober(am, { jitterMs: () => 0, intervalMs: 300_000, log: () => {} }).getStatus().accounts;
   assert.deepEqual(rows.map(r => r.status), ['never', 'never', 'never', 'not-applicable', 'not-applicable']);
   assert.deepEqual(am.accounts.map(a => probeApplicable(a)), [true, true, true, false, false]);
 });
@@ -381,7 +383,7 @@ test('probeApplicable agrees with the Prober for every kind of account', () => {
 test('prober skips API-key accounts', async () => {
   const am = new AccountManager([{ name: 'k', type: 'apikey', apiKey: 'sk' }], 0.98);
   let calls = 0;
-  const prober = new Prober(am, { intervalMs: 0, probeFn: async () => { calls++; return {}; }, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: async () => { calls++; return {}; }, log: () => {} });
   await prober.probeAll();
   assert.equal(calls, 0);
 });
@@ -391,6 +393,7 @@ test('prober sends Codex accounts only to the Codex usage endpoint', async () =>
   let anthropicCalls = 0;
   let codexCalls = 0;
   const prober = new Prober(am, {
+    jitterMs: () => 0,
     intervalMs: 0,
     probeFn: async () => { anthropicCalls++; return { error: 'HTTP 401', status: 401 }; },
     codexProbeFn: async account => { codexCalls++; assert.equal(account.accountId, 'acct-codex'); return { sevenDay: { utilization: 0.2, resetAt: 123 } }; },
@@ -411,7 +414,7 @@ test('prober retries once on a 401', async () => {
     if (calls === 1) return { error: 'HTTP 401', status: 401 };
     return { sevenDay: { utilization: 0.3, resetAt: 5000 } };
   };
-  const prober = new Prober(am, { intervalMs: 0, probeFn, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn, log: () => {} });
   await prober.probeAll();
   assert.equal(calls, 2);
   assert.equal(am.accounts[0].quota.unified7d, 0.3);
@@ -419,6 +422,7 @@ test('prober retries once on a 401', async () => {
 test('prober status records account probe results', async () => {
   const am = new AccountManager([oauth('a'), { name: 'k', type: 'apikey', apiKey: 'sk' }], 0.98);
   const prober = new Prober(am, {
+    jitterMs: () => 0,
     intervalMs: 300_000,
     probeFn: async () => ({ sevenDay: { utilization: 0.3, resetAt: 5000 } }),
     log: () => {},
@@ -442,6 +446,7 @@ test('prober refreshes expired token before probing', async () => {
   );
   let token = null;
   const prober = new Prober(am, {
+    jitterMs: () => 0,
     intervalMs: 0,
     probeFn: async credential => {
       token = credential;
@@ -461,7 +466,7 @@ test('prober skips disabled accounts', async () => {
   const am = new AccountManager([oauth('a'), oauth('b')], 0.98);
   am.setDisabled(0, true);
   const probed = [];
-  const prober = new Prober(am, { intervalMs: 0, probeFn: async cred => { probed.push(cred); return {}; }, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: async cred => { probed.push(cred); return {}; }, log: () => {} });
   await prober.probeAll();
   assert.deepEqual(probed, ['t-b']);
 });
@@ -473,7 +478,7 @@ test('prober reads disabled accounts while probeDisabledAccounts is on', async (
   am.setDisabled(0, true);
   const config = { probeDisabledAccounts: true };
   const probed = [];
-  const prober = new Prober(am, { intervalMs: 0, config, probeFn: async cred => { probed.push(cred); return {}; }, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, config, probeFn: async cred => { probed.push(cred); return {}; }, log: () => {} });
   await prober.probeAll();
   assert.deepEqual(probed.sort(), ['t-a', 't-b']);
 
@@ -491,7 +496,7 @@ test('probeDisabledAccounts does not lift the skip for a rejected refresh token'
   );
   am.setDisabled(0, true);
   let probes = 0;
-  const prober = new Prober(am, { intervalMs: 0, config: { probeDisabledAccounts: true }, probeFn: async () => { probes++; return {}; }, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, config: { probeDisabledAccounts: true }, probeFn: async () => { probes++; return {}; }, log: () => {} });
   await prober.probeAll();                 // the refresh is tried once and rejected
   const probesAfterRejection = probes;
   await prober.probeAll();
@@ -506,7 +511,7 @@ test('prober skips an account holding a rejected refresh token, until a new one 
     { refreshFn: async () => { refreshes++; const e = new Error('invalid_grant'); e.status = 400; throw e; } },
   );
   let probes = 0;
-  const prober = new Prober(am, { intervalMs: 0, probeFn: async () => { probes++; return {}; }, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: async () => { probes++; return {}; }, log: () => {} });
 
   await prober.probeAll();                 // first cycle: the refresh is tried once and rejected
   assert.equal(refreshes, 1);
@@ -530,7 +535,7 @@ test('probeOne refreshes only the account it is given', async () => {
   const am = new AccountManager([oauth('a'), oauth('b')], 0.98);
   const probed = [];
   const probeFn = async cred => { probed.push(cred); return { fiveHour: { utilization: 0.3, resetAt: 1000 } }; };
-  const prober = new Prober(am, { intervalMs: 0, probeFn, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn, log: () => {} });
   const result = await prober.probeOne(am.accounts[1]);
   assert.deepEqual(probed, ['t-b']);
   assert.equal(result.probed, true);
@@ -541,7 +546,7 @@ test('probeOne refreshes only the account it is given', async () => {
 
 test('probeOne reports an upstream failure as the probe recorded it', async () => {
   const am = new AccountManager([oauth('a')], 0.98);
-  const prober = new Prober(am, { intervalMs: 0, probeFn: async () => ({ error: 'usage endpoint said no' }), log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: async () => ({ error: 'usage endpoint said no' }), log: () => {} });
   const result = await prober.probeOne(am.accounts[0]);
   assert.equal(result.probed, true);
   assert.equal(result.status.status, 'error');
@@ -555,7 +560,7 @@ test('probeOne refuses what a fleet cycle would skip, and says why', async () =>
   ], 0.98);
   am.setDisabled(1, true);
   let probes = 0;
-  const prober = new Prober(am, { intervalMs: 0, probeFn: async () => { probes++; return {}; }, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: async () => { probes++; return {}; }, log: () => {} });
   const apiKey = await prober.probeOne(am.accounts[0]);
   assert.equal(apiKey.probed, false);
   assert.match(apiKey.reason, /no quota/);
@@ -571,7 +576,7 @@ test('probeOne joins a probe of the same account already in flight', async () =>
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const probeFn = async () => { probes++; await gate; return { fiveHour: { utilization: 0.4, resetAt: 1000 } }; };
-  const prober = new Prober(am, { intervalMs: 0, probeFn, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn, log: () => {} });
   const cycle = prober.probeAll();
   const single = prober.probeOne(am.accounts[0]);
   release();
@@ -593,6 +598,7 @@ test('probeOne returns its own result when a namesake is probed at the same mome
   let releaseClaude;
   const claudeGate = new Promise(resolve => { releaseClaude = resolve; });
   const prober = new Prober(am, {
+    jitterMs: () => 0,
     intervalMs: 0, log: () => {},
     probeFn: async () => { await claudeGate; return { error: 'usage endpoint said no' }; },
     codexProbeFn: async () => ({ fiveHour: { utilization: 0.2, resetAt: 1000 } }),
@@ -608,11 +614,167 @@ test('probeOne returns its own result when a namesake is probed at the same mome
   assert.equal(claudeResult.status.error, 'usage endpoint said no');
 });
 
+// ── Fleet cycle concurrency (#73) ─────────────────────────────
+
+// A usage read that stays open until the test releases it, counting how many
+// are open at once. `settle` lets every queued callback run, so a cycle that
+// could start another read has started it before the count is checked.
+function heldReads() {
+  const held = { open: 0, peak: 0, read: /** @type {string[]} */ ([]), pending: /** @type {Array<() => void>} */ ([]) };
+  // A read stays open until released or until its signal aborts it, as the
+  // real request does when the probe gives up on it.
+  held.probeFn = async (/** @type {string} */ credential, _routing, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) => {
+    held.read.push(credential);
+    held.open++;
+    held.peak = Math.max(held.peak, held.open);
+    const aborted = await new Promise(resolve => {
+      held.pending.push(() => { held.open--; resolve(false); });
+      signal?.addEventListener('abort', () => { held.open--; resolve(true); }, { once: true });
+    });
+    return aborted ? { error: 'aborted' } : { fiveHour: { utilization: 0.1, resetAt: 1000 } };
+  };
+  return held;
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('a fleet cycle keeps at most three usage reads open, and reads every account once', async () => {
+  const names = Array.from({ length: 20 }, (_, i) => 'acct-' + i);
+  const am = new AccountManager(names.map(name => oauth(name)), 0.98);
+  const held = heldReads();
+  let jitters = 0;
+  const prober = new Prober(am, { jitterMs: () => { jitters++; return 0; }, intervalMs: 0, probeFn: held.probeFn, log: () => {} });
+  const cycle = prober.probeAll();
+  await settle();
+  assert.equal(held.open, 3, 'three reads start together');
+  for (let released = 0; released < names.length; released++) {
+    await settle();
+    assert.ok(held.open <= 3, `${held.open} reads open at once`);
+    assert.ok(held.pending.length > 0, 'a read is waiting to be released');
+    held.pending.shift()();
+  }
+  await cycle;
+  assert.equal(held.peak, 3);
+  assert.deepEqual([...held.read].sort(), names.map(n => 't-' + n).sort(), 'each account read exactly once');
+  assert.equal(jitters, names.length, 'one wait before each read');
+  assert.ok(am.accounts.every(a => a.quota.unified5h === 0.1));
+});
+
+test('a read the probe gives up on is cancelled before the cycle moves on', async (t) => {
+  // Without the cancel, a timed-out read freed its place in the cycle while
+  // its request stayed open, so six hung reads became six open at once.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const am = new AccountManager(names.map(name => oauth(name)), 0.98);
+  const held = heldReads();
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, timeoutMs: 10_000, probeFn: held.probeFn, log: () => {} });
+  const cycle = prober.probeAll();
+  await settle();
+  assert.equal(held.open, 3);
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.equal(held.read.length, 6, 'the cycle moved on to the next three');
+  assert.equal(held.open, 3, 'the three it gave up on are closed');
+  t.mock.timers.tick(10_000);
+  await cycle;
+  assert.equal(held.peak, 3);
+  assert.equal(held.open, 0);
+  assert.ok(names.every(name => prober.accountStatus.get(name)?.status === 'timeout'));
+});
+
+test('fetchUsage hands the caller\'s signal to the request, so the probe can cancel it', async () => {
+  const abort = new AbortController();
+  let seen;
+  await fetchUsage('t-a', null, { signal: abort.signal, fetchImpl: async (_url, opts) => { seen = opts.signal; return { ok: true, json: async () => ({}) }; } });
+  assert.equal(seen, abort.signal);
+});
+
+test('an account disabled while it waits in a fleet cycle is not read', async () => {
+  const names = ['a', 'b', 'c', 'd', 'e'];
+  const am = new AccountManager(names.map(name => oauth(name)), 0.98);
+  const held = heldReads();
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: held.probeFn, log: () => {} });
+  const cycle = prober.probeAll();
+  await settle();
+  am.accounts[3].disabled = true;
+  held.pending.splice(0).forEach(release => release());
+  await settle();
+  held.pending.splice(0).forEach(release => release());
+  await cycle;
+  assert.deepEqual(held.read, ['t-a', 't-b', 't-c', 't-e']);
+});
+
+test('an account rate limited while it waits in a fleet cycle is not read again', async () => {
+  const names = ['a', 'b', 'c', 'd', 'e'];
+  const am = new AccountManager(names.map(name => oauth(name)), 0.98);
+  const held = heldReads();
+  const probeFn = async (/** @type {string} */ credential, /** @type {any} */ routing, /** @type {any} */ opts) => {
+    if (credential === 't-e') { held.read.push(credential); return { error: 'HTTP 429', status: 429 }; }
+    return held.probeFn(credential, routing, opts);
+  };
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn, log: () => {} });
+  const cycle = prober.probeAll();
+  await settle();
+  // 'e' is still queued; a card's refresh reads it now and gets a 429.
+  await prober.probeOne(am.accounts[4]);
+  held.pending.splice(0).forEach(release => release());
+  await settle();
+  held.pending.splice(0).forEach(release => release());
+  await cycle;
+  assert.deepEqual(held.read, ['t-a', 't-b', 't-c', 't-e', 't-d'], "the cycle left 'e' to its backoff");
+});
+
+test('probeDisabledAccounts still reads an account disabled while it waits in a fleet cycle', async () => {
+  const names = ['a', 'b', 'c', 'd'];
+  const am = new AccountManager(names.map(name => oauth(name)), 0.98);
+  const held = heldReads();
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, config: { probeDisabledAccounts: true }, probeFn: held.probeFn, log: () => {} });
+  const cycle = prober.probeAll();
+  await settle();
+  am.accounts[3].disabled = true;
+  held.pending.splice(0).forEach(release => release());
+  await settle();
+  held.pending.splice(0).forEach(release => release());
+  await cycle;
+  assert.deepEqual(held.read, ['t-a', 't-b', 't-c', 't-d']);
+});
+
+test('a fleet cycle still in flight skips the next one', async () => {
+  const am = new AccountManager([oauth('a'), oauth('b')], 0.98);
+  const held = heldReads();
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: held.probeFn, log: () => {} });
+  const first = prober.probeAll();
+  await settle();
+  await prober.probeAll();
+  assert.equal(held.read.length, 2, 'the second cycle started no reads');
+  held.pending.splice(0).forEach(release => release());
+  await first;
+  assert.equal(prober.getStatus().running, false);
+});
+
+test('a refresh of an account still queued in a fleet cycle is joined when the cycle reaches it', async () => {
+  const names = ['a', 'b', 'c', 'd', 'e'];
+  const am = new AccountManager(names.map(name => oauth(name)), 0.98);
+  const held = heldReads();
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: held.probeFn, log: () => {} });
+  const cycle = prober.probeAll();
+  await settle();
+  // 'e' is fifth in line, so the card's refresh starts its read now.
+  const single = prober.probeOne(am.accounts[4]);
+  await settle();
+  assert.equal(held.read.length, 4);
+  // Release the cycle's first three; it moves on to 'd', then joins 'e'.
+  for (let i = 0; i < 3; i++) held.pending.shift()();
+  await settle();
+  held.pending.splice(0).forEach(release => release());
+  await Promise.all([cycle, single]);
+  assert.deepEqual([...held.read].sort(), names.map(n => 't-' + n), 'no account read twice');
+});
+
 // setInterval coerces a delay above 2^31-1 ms to 1 ms, which would turn an
 // interval meant as "practically never" into a tight probing loop.
 test('prober clamps its interval so the timer cannot overflow', () => {
   const am = new AccountManager([oauth('a')], 0.98);
-  const prober = new Prober(am, { intervalMs: 0, probeFn: async () => ({}), log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: async () => ({}), log: () => {} });
   try {
     prober.reschedule(365 * 24 * 3600 * 1000);
     assert.equal(prober.intervalMs, MAX_PROBE_INTERVAL_MS);
@@ -622,7 +784,7 @@ test('prober clamps its interval so the timer cannot overflow', () => {
   } finally {
     prober.stop();
   }
-  const huge = new Prober(am, { intervalMs: Number.MAX_SAFE_INTEGER, probeFn: async () => ({}), log: () => {} });
+  const huge = new Prober(am, { jitterMs: () => 0, intervalMs: Number.MAX_SAFE_INTEGER, probeFn: async () => ({}), log: () => {} });
   assert.equal(huge.intervalMs, MAX_PROBE_INTERVAL_MS, 'the constructor clamps too');
-  assert.equal(new Prober(am, { intervalMs: NaN, log: () => {} }).intervalMs, 0, 'a non-number is off');
+  assert.equal(new Prober(am, { jitterMs: () => 0, intervalMs: NaN, log: () => {} }).intervalMs, 0, 'a non-number is off');
 });
