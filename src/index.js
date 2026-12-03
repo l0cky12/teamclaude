@@ -1265,6 +1265,7 @@ async function serverCommand() {
         startedAt: null,
         durationMs: null,
         error: null,
+        retryAt: null,
       })),
     },
     warm: warmer?.getStatus() || {
