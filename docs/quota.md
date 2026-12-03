@@ -53,16 +53,6 @@ curl -X POST http://localhost:3456/teamclaude/probe \
 
 A single-account refresh takes the same identifiers as `POST /teamclaude/switch` (display name, email, `accountUuid`, `orgUuid` or `accountUuid/orgUuid`), plus an optional `"provider"` (`anthropic`, `codex`, …) and `"org"` (name or uuid) for when one email holds a Claude and a Codex login, or seats in several orgs. A name that still matches more than one account is a `400` rather than a guess; the dashboard sends the card's provider and org, so its button always reads the account it sits on. The request waits for the read to finish. It answers `200` with `{"ok": true, "account", "status": "ok"}` once the new figures are in, `502` with the probe's `status` and `error` when the usage endpoint did not answer, `409` with the reason for an account the probe never reads (an API-key account, a disabled one, or one whose sign-in upstream has rejected) or one it is [waiting out a rate limit](#when-the-usage-endpoint-rate-limits) on, and `404` for an unknown name. A refresh of an account the background probe is reading at that moment shares that read rather than starting a second one.
 
-A `429` from the usage endpoint means "too soon", not that something broke. While an account waits one out (its row of `status.probe.accounts` carries a `retryAt` still ahead), every view says it as a delay rather than as an error:
-
-- **Dashboard:** a yellow "Rate limited · retrying at 09:02 · last read 12m ago" under the account, on the Quota and Accounts pages. Its bars keep showing the last good reading, and hovering one shows how old it is. The **Refresh quota** button is greyed out and reads "Refresh at 09:02" until then. A refresh that itself gets the `429`, or the server's `409` while the wait lasts, is said the same way.
-- **`teamclaude status`:** the account's `Probe` line reads `rate limited, retry at 09:02 (last tried 2m ago)` in yellow, even with the periodic probe off.
-- **TUI:** after `p`, the activity log has a line for each account that is waiting, `Rate limited, retry at 09:02 · <account>`.
-
-Once the time passes, the views go back to how they were.
-
-A 5-hour bar that says **Reset · not read since** on the dashboard is a window that has reset since the account was last read. The proxy drops a 5-hour reading when its window ends, and the next response or probe fills it in again. A bar that reads `?` / "no reading yet" has never been read.
-
 It reads each OAuth account's utilization from its provider's read-only usage endpoint, which reports quota **without consuming any message quota**. Anthropic accounts use `/api/oauth/usage`; Codex accounts use ChatGPT's internal `/backend-api/wham/usage` endpoint and require their `ChatGPT-Account-Id`; Grok accounts use the billing endpoint Grok Build reads its usage from (`GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`), whose plan percentage and period end become the weekly bar (Monthly for a monthly plan). Grok responses carry no usage headers, so for a Grok account the probe is the only source of a reading. API-key and third-party accounts are skipped. The Codex endpoint is not part of the public OpenAI API and may change without notice. Minimum interval is 5s. Each cycle reads the usage endpoint once per account, so a short interval with many accounts makes many reads. A Codex account holding a [free reset credit](accounts.md#free-rate-limit-reset-credits) may also have its credit list read, to learn when the credits expire, at most once every 6 hours unless its count changes; a cycle still running when the next is due is skipped rather than stacked. Changing it takes effect on a running server immediately.
 
 Disabled accounts are skipped by default. Set [`probeDisabledAccounts`](configuration.md) to `true` (or **g** → Probe disabled in the TUI) to keep their quota fresh too. The probe then refreshes a disabled account's OAuth token when it is due, as it does for any other account.
@@ -76,6 +66,16 @@ For Anthropic accounts the probe also reads the OAuth profile (`/api/oauth/profi
 ### When the usage endpoint rate limits
 
 Anthropic's `/api/oauth/usage` answers `429` after only a few reads in a short time, and asking again while limited keeps the limit going. So after a `429` the probe leaves that account alone until the later of two times: the server's `Retry-After`, if it sent one, and the probe's own backoff, which is 1 minute after the first `429` in a row and doubles with each one after (2, 4, 8, 16) up to 30 minutes. The backoff covers a `Retry-After` of `0`, which upstream has been seen to send. A successful read starts the backoff over. While an account waits, fleet cycles, `p` and **Probe quotas** skip it (the other accounts are still read), and its **Refresh quota** button gets a `409` with `rate limited; try again at HH:MM` (the proxy's local time) without contacting Anthropic. The probe does not read the OAuth profile after a `429` either. A `Retry-After` that the [banked-resets](accounts.md#claude-banked-usage-limit-resets) reader got from the same endpoint holds the probe in the same way. The account's row in `status.probe.accounts` carries `retryAt`, the time in epoch milliseconds when it may be read again, or `null` when nothing is holding it. The wait is kept in memory, so a restart clears it. Codex and Grok accounts are not covered by this.
+
+While an account waits, every view says so as a delay, not an error:
+
+- **Dashboard:** a yellow "Rate limited · retrying at 09:02 · last read 12m ago" under the account, on the Quota and Accounts pages. Its bars keep showing the last good reading, and hovering one shows how old it is. The **Refresh quota** button is greyed out and reads "Refresh at 09:02" until then. A refresh that itself gets the `429`, or the server's `409` while the wait lasts, is said the same way.
+- **`teamclaude status`:** the account's `Probe` line reads `rate limited, retry at 09:02 (last tried 2m ago)` in yellow, even with the periodic probe off.
+- **TUI:** after `p`, the activity log has a line for each account that is waiting, `Rate limited, retry at 09:02 · <account>`.
+
+Once the time passes, the views go back to how they were.
+
+A 5-hour bar that says **Reset · not read since** on the dashboard is a window that has reset since the account was last read. The proxy drops a 5-hour reading when its window ends, and the next response or probe fills it in again. A bar that reads `?` / "no reading yet" has never been read.
 
 ### Revalidating a spent family bucket
 

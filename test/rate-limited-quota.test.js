@@ -205,3 +205,39 @@ test('the page ships the rate-limit helpers and the reset wording', () => {
   }
   assert.ok(html.includes(`var SESSION_RESET_TEXT = ${JSON.stringify(SESSION_RESET_TEXT)};`));
 });
+
+// ── end to end with the probe's own rows (#72) ───────────────────────────────
+
+test('the probe\'s own rate-limited row and 409 read as a delay in every view', async () => {
+  const { AccountManager } = await import('../src/account-manager.js');
+  const { Prober } = await import('../src/prober.js');
+  const t = Date.now();
+  const am = new AccountManager([{ name: 'demo-a', type: 'oauth', accessToken: 't-demo', expiresAt: t + 3600_000 }], 0.98);
+  const prober = new Prober(am, {
+    intervalMs: 0, now: () => t, log: () => {},
+    probeFn: async () => ({ error: 'HTTP 429: Rate limited. Please try again later.', status: 429, retryAt: null }),
+  });
+  const first = await prober.probeOne(am.accounts[0]);
+  assert.equal(first.probed, true);
+  // What the button's request answers on that first 429: the server's 502.
+  assert.equal(refreshQuotaOutcome({ ok: false, status: first.status.status, error: first.status.error }, 502).kind, 'warn');
+
+  const row = prober.getStatus().accounts[0];
+  assert.ok(row.retryAt > t);
+  const note = quotaProbeNote(am.accounts[0], row, t);
+  assert.equal(note.text.startsWith('Rate limited · retrying at ' + clockText(row.retryAt)), true);
+  assert.equal(refreshQuotaButtonState(row, t).disabled, true);
+  assert.equal(rateLimitedProbeLines({ accounts: [row] }, t).length, 1);
+
+  // The button again while the wait lasts: the server's 409.
+  const second = await prober.probeOne(am.accounts[0]);
+  assert.equal(second.probed, false);
+  const out = refreshQuotaOutcome({ ok: false, account: 'demo-a', error: second.reason }, 409);
+  assert.equal(out.kind, 'warn');
+  assert.match(out.text, /^Rate limited · retrying at \d{2}:\d{2}$/);
+
+  // Once the wait is over, nothing holds the account.
+  const after = row.retryAt;
+  assert.equal(refreshQuotaButtonState(row, after).disabled, false);
+  assert.equal(quotaProbeNote(am.accounts[0], row, after), null);
+});
