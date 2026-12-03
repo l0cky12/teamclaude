@@ -78,7 +78,7 @@ test('rateLimitedProbeText and the TUI log lines name only the accounts still wa
     { name: 'demo-c', status: 'error', retryAt: PAST },
     { name: 'demo-d', status: 'ok' },
   ] };
-  assert.deepEqual(rateLimitedProbeLines(probe, NOW), [`demo-a: rate limited, retry at ${clockText(FUTURE)}`]);
+  assert.deepEqual(rateLimitedProbeLines(probe, NOW), [`Rate limited, retry at ${clockText(FUTURE)} · demo-a`], 'the time first, where a narrow terminal still shows it');
   assert.deepEqual(rateLimitedProbeLines(null, NOW), [], 'no prober, no lines');
   assert.deepEqual(rateLimitedProbeLines({ accounts: [{ name: 'x\u001b[31m', retryAt: FUTURE }] }, NOW).length, 1);
   assert.doesNotMatch(rateLimitedProbeLines({ accounts: [{ name: 'x\u001b[31m', retryAt: FUTURE }] }, NOW)[0], /\u001b/, 'a name cannot paint the log');

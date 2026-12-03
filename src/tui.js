@@ -1980,7 +1980,7 @@ export class TUI {
       // refreshed.
       const probe = await this.probeQuota();
       this._addLog('Quota refresh complete');
-      for (const line of rateLimitedProbeLines(probe)) this._addLog(`Quota ${line}`);
+      for (const line of rateLimitedProbeLines(probe)) this._addLog(line);
     } catch (e) {
       this._addLog(`Quota refresh failed: ${e.message}`);
     } finally {

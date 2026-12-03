@@ -57,7 +57,7 @@ A `429` from the usage endpoint means "too soon", not that something broke. Whil
 
 - **Dashboard:** a yellow "Rate limited · retrying at 09:02 · last read 12m ago" under the account, on the Quota and Accounts pages. Its bars keep showing the last good reading, and hovering one shows how old it is. The **Refresh quota** button is greyed out and reads "Refresh at 09:02" until then. A refresh that itself gets the `429`, or the server's `409` while the wait lasts, is said the same way.
 - **`teamclaude status`:** the account's `Probe` line reads `rate limited, retry at 09:02 (last tried 2m ago)` in yellow, even with the periodic probe off.
-- **TUI:** after `p`, the activity log names each account that is waiting, with its retry time.
+- **TUI:** after `p`, the activity log has a line for each account that is waiting, `Rate limited, retry at 09:02 · <account>`.
 
 Once the time passes, the views go back to how they were.
 

@@ -1313,7 +1313,8 @@ export function rateLimitedProbeText(row, now) {
 /**
  * The activity-log lines a quota refresh leaves for each account that is
  * waiting out a 429 (the TUI's `p` key), so a refresh that skipped or could
- * not read an account says why and until when.
+ * not read an account says why and until when. The time comes before the
+ * name: a narrow terminal cuts the line's end, and an email can be long.
  *
  * @param {{accounts?: any[]}|null|undefined} probe  status.probe
  * @param {number} [now]
@@ -1322,8 +1323,8 @@ export function rateLimitedProbeText(row, now) {
 export function rateLimitedProbeLines(probe, now) {
   const at = now == null ? Date.now() : now;
   return (probe?.accounts || []).flatMap(row => {
-    const text = rateLimitedProbeText(row, at);
-    return text ? [`${safeLine(row.name, 64)}: ${text}`] : [];
+    const retry = probeRetryAt(row, at);
+    return retry == null ? [] : [`Rate limited, retry at ${clockText(retry)} · ${safeLine(row.name, 64)}`];
   });
 }
 
