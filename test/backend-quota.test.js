@@ -87,6 +87,7 @@ test('the prober reads a backend from its provider, never from the Anthropic end
   const anthropic = [];
   const reading = { label: 'Balance', text: '$26.11', utilization: null, at: Date.now() };
   await new Prober(am, {
+    jitterMs: () => 0,
     intervalMs: 0, log: () => {},
     probeFn: async (token) => { anthropic.push(token); return { sevenDay: { utilization: 0.2, resetAt: 1 } }; },
     backendFn: async () => reading,
@@ -101,7 +102,7 @@ test('a failed backend read keeps the last value and records the error', async (
   const am = new AccountManager([backend('deepseek', DS)], 0.98);
   const good = { label: 'Balance', text: '$26.11', utilization: null, at: 1 };
   am.applyBackendQuota(0, good);
-  const prober = new Prober(am, { intervalMs: 0, log: () => {}, backendFn: async () => ({ error: 'HTTP 500' }) });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, log: () => {}, backendFn: async () => ({ error: 'HTTP 500' }) });
   await prober.probeAll();
 
   assert.deepEqual(am.accounts[0].quota.backend, good);   // a failure is not evidence of a new balance
@@ -112,7 +113,7 @@ test('a failed backend read keeps the last value and records the error', async (
 
 test('a backend account is probeable, not not-applicable', () => {
   const am = new AccountManager([backend('deepseek', DS), backend('muse', 'https://api.meta.ai')], 0.98);
-  const rows = new Prober(am, { intervalMs: 300_000, log: () => {} }).getStatus().accounts;
+  const rows = new Prober(am, { jitterMs: () => 0, intervalMs: 300_000, log: () => {} }).getStatus().accounts;
   assert.equal(rows[0].status, 'never');            // has a provider, first cycle pending
   assert.equal(rows[1].status, 'not-applicable');   // nothing publishes anything for it
 });

@@ -29,7 +29,7 @@ test('the probe caches raw reset details from its one usage fetch, outside the r
     const am = new AccountManager(config.accounts, 0.98);
     const account = am.accounts[0];
     let requests = 0;
-    const probe = new Prober(am, { probeFn: (token, routing, opts) => fetchUsage(token, routing, {
+    const probe = new Prober(am, { jitterMs: () => 0, probeFn: (token, routing, opts) => fetchUsage(token, routing, {
       ...opts, fetchImpl: async () => { requests++; return { ok: true, json: async () => payload() }; },
     }) });
     await probe.probeAll();

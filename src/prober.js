@@ -27,6 +27,12 @@ export const MAX_PROBE_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 // changes far more rarely than quota does.
 export const PROFILE_RECHECK_MS = 60 * 60 * 1000;
 
+// How many accounts a fleet cycle reads at once, and the most it waits at
+// random before each read. Every read leaves from one IP, and twenty of them
+// together make the usage endpoint answer 429 for all of them (#73).
+export const PROBE_CONCURRENCY = 3;
+export const PROBE_JITTER_MS = 500;
+
 function clampInterval(ms) {
   return ms > 0 ? Math.min(ms, MAX_PROBE_INTERVAL_MS) : 0;
 }
@@ -68,7 +74,7 @@ export class Prober {
   // `config` is the SHARED config object, not a snapshot: `probeDisabledAccounts`
   // is read off it per cycle, so a TUI toggle or a reload applies on the next
   // probe without a reschedule.
-  constructor(accountManager, { intervalMs = 0, probeFn = fetchUsage, codexProbeFn = fetchCodexUsage, grokProbeFn = fetchGrokUsage, codexCreditsFn = fetchResetCreditDetails, profileFn = null, profileIntervalMs = PROFILE_RECHECK_MS, backendFn = fetchBackendQuota, timeoutMs = 10_000, config = null, log = (/** @type {string} */ line) => console.log(line) } = {}) {
+  constructor(accountManager, { intervalMs = 0, probeFn = fetchUsage, codexProbeFn = fetchCodexUsage, grokProbeFn = fetchGrokUsage, codexCreditsFn = fetchResetCreditDetails, profileFn = null, profileIntervalMs = PROFILE_RECHECK_MS, backendFn = fetchBackendQuota, timeoutMs = 10_000, jitterMs = () => Math.random() * PROBE_JITTER_MS, config = null, log = (/** @type {string} */ line) => console.log(line) } = {}) {
     this.am = accountManager;
     /** @type {{ probeDisabledAccounts?: boolean } | null} */
     this.config = config;
@@ -88,6 +94,9 @@ export class Prober {
     this.profileReadAt = new WeakMap();
     this.backendFn = backendFn;
     this.timeoutMs = timeoutMs;
+    // The wait before each read of a fleet cycle, in ms. A test passes one that
+    // returns 0, which starts the read in the same tick.
+    this.jitterMs = jitterMs;
     this.log = log;
     this.timer = null;
     this._running = false;
@@ -140,7 +149,19 @@ export class Prober {
     try {
       const accounts = this.am.accounts.filter(account =>
         this._probeable(account) && probeApplicable(account));
-      await Promise.all(accounts.map(account => this.probeAccount(account)));
+      // A few workers draw from one queue, so at most PROBE_CONCURRENCY reads
+      // are open at once. Each read still goes through probeAccount, so a card's
+      // refresh of the same account joins it rather than doubling it.
+      let next = 0;
+      const worker = async () => {
+        while (next < accounts.length) {
+          const account = accounts[next++];
+          const wait = this.jitterMs();
+          if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+          await this.probeAccount(account);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, accounts.length) }, worker));
     } finally {
       this.lastRunFinishedAt = Date.now();
       this._running = false;

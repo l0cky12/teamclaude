@@ -22,7 +22,7 @@ test('the probe reads a known plan again once per profile interval', async (t) =
   t.mock.timers.enable({ apis: ['Date'], now: START });
   const am = new AccountManager([oauth('a', MAX)], 0.98);
   let reads = 0;
-  const prober = new Prober(am, { intervalMs: 0, probeFn: usage, profileFn: async () => { reads++; return { ...MAX, email: 'a@example.com' }; }, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: usage, profileFn: async () => { reads++; return { ...MAX, email: 'a@example.com' }; }, log: () => {} });
   await prober.probeAll();
   assert.equal(reads, 1, 'read on the first cycle');
   t.mock.timers.setTime(START + PROFILE_RECHECK_MS - 1);
@@ -36,14 +36,14 @@ test('the probe reads a known plan again once per profile interval', async (t) =
 test('accounts that share a name keep their own profile schedule', async () => {
   const am = new AccountManager([oauth('same', MAX), oauth('same', { ...MAX, accessToken: 't-other' })], 0.98);
   const seen = [];
-  const prober = new Prober(am, { intervalMs: 0, probeFn: usage, profileFn: async (token) => { seen.push(token); return MAX; }, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: usage, profileFn: async (token) => { seen.push(token); return MAX; }, log: () => {} });
   await prober.probeAll();
   assert.deepEqual(seen.sort(), ['t-other', 't-same']);
 });
 
 test('a plan that turns free is reported with when it was seen, and the account stays in rotation', async () => {
   const am = new AccountManager([oauth('a', MAX)], 0.98);
-  const prober = new Prober(am, { intervalMs: 0, probeFn: usage, profileFn: async () => FREE, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: usage, profileFn: async () => FREE, log: () => {} });
   const before = Date.now();
   await prober.probeAll();
   const row = am.getStatus().accounts[0];
@@ -57,7 +57,7 @@ test('a plan that turns free is reported with when it was seen, and the account 
 
 test('the loss is found even when the usage read is refused', async () => {
   const am = new AccountManager([oauth('a', MAX)], 0.98);
-  const prober = new Prober(am, { intervalMs: 0, probeFn: async () => ({ error: 'HTTP 403', status: 403 }), profileFn: async () => FREE, log: () => {} });
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: async () => ({ error: 'HTTP 403', status: 403 }), profileFn: async () => FREE, log: () => {} });
   await prober.probeAll();
   assert.equal(am.getStatus().accounts[0].subscriptionLost?.plan, 'Max');
 });
