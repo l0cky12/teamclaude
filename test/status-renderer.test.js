@@ -732,7 +732,7 @@ test('the dashboard card draws its Session row by the same rule', () => {
   const html = renderDashboardHtml();
   assert.ok(html.includes(showSessionRow.toString()), 'the page carries the shared helper');
   // A row's meters come from accountMeters, which owns the 5-hour column.
-  assert.match(html, /showSessionRow\(q\)\) slots\[1\] = quotaMeter\('5-hour limit'/);
+  assert.match(html, /showSessionRow\(q\)\) \{\s*slots\[1\] = quotaMeter\('5-hour limit'/);
   assert.equal(html.split("quotaMeter('5-hour limit'").length, 2, 'and no 5-hour meter drawn outside it');
   const quota = { unified5h: null, unified7d: 0.4, sessionWindowStated: false };
   assert.equal(accountMeters({ provider: 'anthropic', quota }).slots[1], null);
@@ -754,7 +754,7 @@ test('the dashboard card draws its Weekly row by the same rule', () => {
   assert.ok(html.includes(showWeeklyRow.toString()), 'the page carries the shared helper');
   // A row's meters come from accountMeters, which owns the 7-day column.
   // The label names the plan's period (a monthly Grok plan), the gate is the same.
-  assert.match(html, /if \(showWeeklyRow\(q\)\) slots\[2\] = quotaMeter\(q\.planPeriod === 'monthly' \? 'Monthly limit' : '7-day limit'/);
+  assert.match(html, /if \(showWeeklyRow\(q\)\) \{\s*slots\[2\] = quotaMeter\(q\.planPeriod === 'monthly' \? 'Monthly limit' : '7-day limit'/);
   assert.equal(html.split("'7-day limit'").length, 2, 'and no 7-day meter drawn outside it');
   const quota = { unified5h: 0.3, unified7d: null, weeklyWindowStated: false };
   assert.equal(accountMeters({ provider: 'anthropic', quota }).slots[2], null);

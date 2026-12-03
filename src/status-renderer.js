@@ -1266,8 +1266,77 @@ function formatProbeSummary(probe, now, paint) {
   return bits.join(', ');
 }
 
+/**
+ * When a rate-limited probe row may read the usage endpoint again, or null
+ * while it may already. `retryAt` (epoch ms) is set on the row after a 429
+ * and stays until that time; one in the past is a limit that has run out.
+ *
+ * One rule for `teamclaude status`, the TUI and the dashboard. Closure-free:
+ * the dashboard serializes it into its page with toString().
+ *
+ * @param {{retryAt?: number|string|null}|null|undefined} row  an entry of status.probe.accounts
+ * @param {number} [now]
+ * @returns {number|null}
+ */
+export function probeRetryAt(row, now) {
+  var raw = row ? row.retryAt : null;
+  var at = typeof raw === 'number' ? raw : typeof raw === 'string' ? Date.parse(raw) : NaN;
+  if (!isFinite(at)) return null;
+  return at > (now == null ? Date.now() : now) ? at : null;
+}
+
+/**
+ * A time of day the way the rate-limit notes say it ("09:02", or "09:02 AM"
+ * where the locale says so). Closure-free, like probeRetryAt.
+ *
+ * @param {number} ts  epoch ms
+ * @returns {string}
+ */
+export function clockText(ts) {
+  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/**
+ * The probe line's words for an account that is waiting out a 429: a delay
+ * with the time it ends, in place of the raw upstream error. Null when the
+ * account is not rate limited.
+ *
+ * @param {{retryAt?: number|string|null}|null|undefined} row
+ * @param {number} [now]
+ * @returns {string|null}
+ */
+export function rateLimitedProbeText(row, now) {
+  const at = probeRetryAt(row, now);
+  return at == null ? null : `rate limited, retry at ${clockText(at)}`;
+}
+
+/**
+ * The activity-log lines a quota refresh leaves for each account that is
+ * waiting out a 429 (the TUI's `p` key), so a refresh that skipped or could
+ * not read an account says why and until when. The time comes before the
+ * name: a narrow terminal cuts the line's end, and an email can be long.
+ *
+ * @param {{accounts?: any[]}|null|undefined} probe  status.probe
+ * @param {number} [now]
+ * @returns {string[]}
+ */
+export function rateLimitedProbeLines(probe, now) {
+  const at = now == null ? Date.now() : now;
+  return (probe?.accounts || []).flatMap(row => {
+    const retry = probeRetryAt(row, at);
+    return retry == null ? [] : [`Rate limited, retry at ${clockText(retry)} · ${safeLine(row.name, 64)}`];
+  });
+}
+
 function formatAccountProbe(accountName, probe, now, paint) {
   const row = (probe.accounts || []).find(account => account.name === accountName);
+  // Ahead of "off": a Refresh quota or `p` press can hit the limit with the
+  // periodic probe off, and the wait applies to the next press all the same.
+  const limited = rateLimitedProbeText(row, now);
+  if (limited) {
+    const last = parseTs(row.lastProbedAt || row.startedAt);
+    return `${paint.yellow(limited)}${last ? ` ${paint.dim(`(last tried ${formatAgo(last, now)})`)}` : ''}`;
+  }
   if (!probe.enabled) return paint.gray('off');
   if (!row) return paint.gray('never');
   if (row.status === 'not-applicable') return paint.gray('not applicable');

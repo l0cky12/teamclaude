@@ -1054,8 +1054,15 @@ async function serverCommand() {
           () => signInProvider(provider, { signal, onPrompt, via: 'terminal' }));
       },
       // `p` key: on-demand fleet-wide quota refresh. The prober is constructed
-      // after the TUI, so this is a thunk over the closure variable.
-      probeQuota: () => prober?.probeAll(),
+      // after the TUI, so this is a thunk over the closure variable. It answers
+      // with the probe's status so the TUI can say which accounts are waiting
+      // out a rate limit.
+      probeQuota: async () => {
+        const probe = prober;
+        if (!probe) return null;
+        await probe.probeAll();
+        return probe.getStatus();
+      },
       // ctrl-c / q from the TUI: funnel through the same idempotent shutdown as
       // POSIX signals (defined below). In raw mode ctrl-c never reaches the OS as
       // a signal, so without this the process would only tear down via keypress.

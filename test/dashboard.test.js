@@ -2223,6 +2223,60 @@ test('a row\'s refresh button probes that one account, then polls for the new ba
   assert.deepEqual(JSON.parse(probe.init.body), { account: 'refresh-reading', provider: 'anthropic' });
 });
 
+test('a rate-limited row says when it retries in yellow, keeps its bars and greys out its button', async () => {
+  const page = bootPage();
+  const retryAt = Date.now() + 30 * 60_000;
+  const clock = new Date(retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  await page.answer(200, {
+    accounts: [
+      { name: 'rl-reading', provider: 'anthropic', quota: { unified7d: 0.25, unified7dSeenAt: Date.now() - 60_000 } },
+      { name: 'rl-none', provider: 'anthropic', quota: {} },
+    ],
+    probe: { accounts: [
+      { name: 'rl-reading', status: 'error', error: 'HTTP 429: Rate limited. Please try again later.', retryAt },
+      { name: 'rl-none', status: 'error', error: 'HTTP 429: Rate limited. Please try again later.', retryAt },
+    ] },
+  });
+  const notes = page.built.filter(e => e.className === 'cardnote warn' && e.textContent.startsWith('Rate limited · retrying at ' + clock));
+  assert.ok(notes.length >= 2, 'both rows say it in yellow');
+  assert.equal(page.built.filter(e => /^cardnote error/.test(e.className)).length, 0, 'and nothing in red');
+  assert.ok(page.built.some(e => e.textContent === '75% left'), 'the last good bar is still drawn');
+  const btn = page.built.filter(e => e.textContent === 'Refresh at ' + clock);
+  assert.equal(btn.length, 1, 'the row with no reading carries the button');
+  assert.equal(btn[0].disabled, true);
+  assert.equal(page.labelled('Refresh quota'), 0);
+});
+
+test('an Accounts card says a window reset unread under its bar, where the note can wrap', async () => {
+  const page = bootPage({ hash: '#accounts' });
+  await page.answer(200, {
+    accounts: [{ name: 'rl-card', provider: 'anthropic', quota: { unified5h: null, sessionWindowStated: true, unified7d: 0.4 } }],
+    probe: { accounts: [{ name: 'rl-card', status: 'ok' }] },
+  });
+  assert.ok(page.built.some(e => e.className === 'rs' && e.textContent === 'Reset · not read since'), 'under the bar');
+});
+
+test('a 409 rate-limit answer to the button reads as a delay, not a failure', async () => {
+  const page = bootPage();
+  await page.answer(200, {
+    accounts: [{ name: 'rl-409', provider: 'anthropic', quota: {} }],
+    probe: { accounts: [{ name: 'rl-409', status: 'never' }] },
+  });
+  page.click('Refresh quota');
+  const req = page.requests.shift();
+  assert.equal(req.url, '/teamclaude/probe');
+  req.resolve({ status: 409, ok: false, json: async () => ({ ok: false, account: 'rl-409', error: 'rate limited; try again at 09:02' }) });
+  await new Promise(r => setImmediate(r));
+  // The poll after it: an older server with no retryAt on the row, so the
+  // button's own note is the one that says it.
+  await page.answer(200, {
+    accounts: [{ name: 'rl-409', provider: 'anthropic', quota: {} }],
+    probe: { accounts: [{ name: 'rl-409', status: 'never' }] },
+  });
+  assert.ok(page.built.some(e => e.className === 'cardnote warn' && / · Rate limited · retrying at 09:02$/.test(e.textContent)));
+  assert.equal(page.built.filter(e => /^cardnote error/.test(e.className)).length, 0);
+});
+
 const LEDGER_FLEET = () => ({
   currentAccounts: { anthropic: 'ledger-cur' },
   accounts: [

@@ -67,6 +67,16 @@ For Anthropic accounts the probe also reads the OAuth profile (`/api/oauth/profi
 
 Anthropic's `/api/oauth/usage` answers `429` after only a few reads in a short time, and asking again while limited keeps the limit going. So after a `429` the probe leaves that account alone until the later of two times: the server's `Retry-After`, if it sent one, and the probe's own backoff, which is 1 minute after the first `429` in a row and doubles with each one after (2, 4, 8, 16) up to 30 minutes. The backoff covers a `Retry-After` of `0`, which upstream has been seen to send. A successful read starts the backoff over. While an account waits, fleet cycles, `p` and **Probe quotas** skip it (the other accounts are still read), and its **Refresh quota** button gets a `409` with `rate limited; try again at HH:MM` (the proxy's local time) without contacting Anthropic. The probe does not read the OAuth profile after a `429` either. A `Retry-After` that the [banked-resets](accounts.md#claude-banked-usage-limit-resets) reader got from the same endpoint holds the probe in the same way. The account's row in `status.probe.accounts` carries `retryAt`, the time in epoch milliseconds when it may be read again, or `null` when nothing is holding it. The wait is kept in memory, so a restart clears it. Codex and Grok accounts are not covered by this.
 
+While an account waits, every view says so as a delay, not an error:
+
+- **Dashboard:** a yellow "Rate limited · retrying at 09:02 · last read 12m ago" under the account, on the Quota and Accounts pages. Its bars keep showing the last good reading, and hovering one shows how old it is. The **Refresh quota** button is greyed out and reads "Refresh at 09:02" until then. A refresh that itself gets the `429`, or the server's `409` while the wait lasts, is said the same way.
+- **`teamclaude status`:** the account's `Probe` line reads `rate limited, retry at 09:02 (last tried 2m ago)` in yellow, even with the periodic probe off.
+- **TUI:** after `p`, the activity log has a line for each account that is waiting, `Rate limited, retry at 09:02 · <account>`.
+
+Once the time passes, the views go back to how they were.
+
+A 5-hour bar that says **Reset · not read since** on the dashboard is a window that has reset since the account was last read. The proxy drops a 5-hour reading when its window ends, and the next response or probe fills it in again. A bar that reads `?` / "no reading yet" has never been read.
+
 ### Revalidating a spent family bucket
 
 Those `7d_oi` headers ride on **Fable responses only** — no other model's response carries them. That makes a spent Fable (or Sonnet) reading self-sealing: once it reads at or above the switch threshold, rotation stops sending that family to the account, which is also the only thing that could have refreshed the reading ([#167](https://github.com/KarpelesLab/teamclaude/issues/167)).
