@@ -2247,6 +2247,15 @@ test('a rate-limited row says when it retries in yellow, keeps its bars and grey
   assert.equal(page.labelled('Refresh quota'), 0);
 });
 
+test('an Accounts card says a window reset unread under its bar, where the note can wrap', async () => {
+  const page = bootPage({ hash: '#accounts' });
+  await page.answer(200, {
+    accounts: [{ name: 'rl-card', provider: 'anthropic', quota: { unified5h: null, sessionWindowStated: true, unified7d: 0.4 } }],
+    probe: { accounts: [{ name: 'rl-card', status: 'ok' }] },
+  });
+  assert.ok(page.built.some(e => e.className === 'rs' && e.textContent === 'Reset · not read since'), 'under the bar');
+});
+
 test('a 409 rate-limit answer to the button reads as a delay, not a failure', async () => {
   const page = bootPage();
   await page.answer(200, {

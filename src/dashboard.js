@@ -5468,7 +5468,10 @@ ${SHARED_HELPERS}
     fill.style.width = (m.left == null ? 0 : m.left * 100) + '%';
     bar.appendChild(fill);
     box.appendChild(bar);
-    box.appendChild(el('div', 'rs', m.left == null && m.note ? '' : m.note || resetText(m.resetAt)));
+    // A note (a window that reset unread) goes under the bar, where it can
+    // wrap: the figure's slot beside the label does not, and a narrow card
+    // would squeeze the label to make room for it.
+    box.appendChild(el('div', 'rs', m.note || resetText(m.resetAt)));
     return box;
   }
 
@@ -5539,11 +5542,12 @@ ${SHARED_HELPERS}
     return b;
   }
 
-  // The figure a meter shows: what is left, or with no reading the meter's own
-  // word for why (a window that reset unread) before a bare "?".
+  // The figure an Accounts card's meter shows: what is left; with no reading,
+  // nothing when the meter's note under the bar says why (a window that
+  // reset unread), else a bare "?".
   function meterFigure(left, note) {
     if (left != null) return pctText(left) + ' left';
-    return note || '?';
+    return note ? '' : '?';
   }
 
   // A meter's hover text adds how old its reading is, where the window says.
