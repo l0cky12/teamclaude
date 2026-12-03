@@ -89,17 +89,32 @@ export function scopedWeeklyRows(quota) {
   var q = quota || {};
   var scoped = q.scopedWeekly || {};
   var rows = [];
+  // When each reading was taken, where that is known: a bucket's own
+  // `seenAt`, else the dedicated field's time, but only while the dedicated
+  // field holds this same figure (headers can move it on without the list).
+  /** @type {Record<string, { u: any, seen: any }>} */
+  var dedicated = { fable: { u: q.unified7dFable, seen: q.unified7dFableSeenAt }, sonnet: { u: q.unified7dSonnet, seen: q.unified7dSonnetSeenAt } };
   Object.keys(scoped).forEach(function (family) {
     var b = scoped[family] || {};
-    rows.push({ family: family, label: family.charAt(0).toUpperCase() + family.slice(1), utilization: b.utilization, resetAt: b.resetAt });
+    var d = Object.prototype.hasOwnProperty.call(dedicated, family) ? dedicated[family] : null;
+    var seen = typeof b.seenAt === 'number' ? b.seenAt : d && d.u != null && d.u === b.utilization ? d.seen : null;
+    rows.push(withSeenAt({ family: family, label: family.charAt(0).toUpperCase() + family.slice(1), utilization: b.utilization, resetAt: b.resetAt }, seen));
   });
-  [{ family: 'fable', label: 'Fable', u: q.unified7dFable, r: q.unified7dFableReset },
-    { family: 'sonnet', label: 'Sonnet', u: q.unified7dSonnet, r: q.unified7dSonnetReset }].forEach(function (f) {
+  [{ family: 'fable', label: 'Fable', u: q.unified7dFable, r: q.unified7dFableReset, s: q.unified7dFableSeenAt },
+    { family: 'sonnet', label: 'Sonnet', u: q.unified7dSonnet, r: q.unified7dSonnetReset, s: q.unified7dSonnetSeenAt }].forEach(function (f) {
     if (Object.prototype.hasOwnProperty.call(scoped, f.family) || f.u == null) return;
-    rows.push({ family: f.family, label: f.label, utilization: f.u, resetAt: f.r });
+    rows.push(withSeenAt({ family: f.family, label: f.label, utilization: f.u, resetAt: f.r }, f.s));
   });
   rows.sort(function (a, b) { return a.family < b.family ? -1 : a.family > b.family ? 1 : 0; });
   return rows;
+}
+
+// A row with `seenAt` only where the reading's time is known, so a row
+// without one has the shape it always had.
+/** @param {any} row @param {any} seenAt */
+export function withSeenAt(row, seenAt) {
+  if (typeof seenAt === 'number' && isFinite(seenAt)) row.seenAt = seenAt;
+  return row;
 }
 
 // Whether a card gets a refresh button: the probe has a quota to read for the
@@ -2103,6 +2118,17 @@ export function fableLabel(accounts) {
   return /^Fable\b/.test(label) ? label : 'Fable';
 }
 
+// Whether a plan's quota is drawn as its windows (5-hour, weekly): a reading
+// of either, or the plan's word that it meters one. The server drops a
+// reading when its window resets and keeps that word, so an account read
+// before both its windows reset still shows them, each saying it reset
+// unread, rather than "quota unknown".
+/** @param {any} quota */
+export function statesWindows(quota) {
+  var q = quota || {};
+  return q.unified5h != null || q.unified7d != null || q.sessionWindowStated === true || q.weeklyWindowStated === true;
+}
+
 // The three quota columns of an account row, in the order the operator reads
 // them: the Fable weekly bucket, the five-hour window, then the shared weekly.
 // A slot is null where the account has no such window — a Codex account has no
@@ -2126,11 +2152,11 @@ export function accountMeters(account, fable, now) {
   // Codex and Grok plans have no Fable bucket, and a session row only when a
   // reading states one.
   var otherPlan = a.provider === 'codex' || a.provider === 'grok';
-  if (q.unified5h != null || q.unified7d != null) {
+  if (statesWindows(q)) {
     if (!otherPlan) {
       scopedWeeklyRows(q).forEach(function (r) {
-        if (r.family === 'fable') slots[0] = quotaMeter('7-day ' + (fable || 'Fable'), r.utilization, r.resetAt);
-        else extra.push(quotaMeter('7-day ' + r.label, r.utilization, r.resetAt));
+        if (r.family === 'fable') slots[0] = quotaMeter('7-day ' + (fable || 'Fable'), r.utilization, r.resetAt, r.seenAt);
+        else extra.push(quotaMeter('7-day ' + r.label, r.utilization, r.resetAt, r.seenAt));
       });
     }
     if (otherPlan ? q.unified5h != null : showSessionRow(q)) {
@@ -2139,9 +2165,13 @@ export function accountMeters(account, fable, now) {
       // waits for the next one, while the plan's word that it meters a
       // session window stays. So no reading on a plan known to have one is a
       // window that reset since it was last read, not one never read.
-      if (q.unified5h == null && q.sessionWindowStated === true) slots[1].note = SESSION_RESET_TEXT;
+      if (q.unified5h == null && q.sessionWindowStated === true) slots[1].note = WINDOW_RESET_TEXT;
     }
-    if (showWeeklyRow(q)) slots[2] = quotaMeter(q.planPeriod === 'monthly' ? 'Monthly limit' : '7-day limit', q.unified7d, q.unified7dReset, q.unified7dSeenAt);
+    if (showWeeklyRow(q)) {
+      slots[2] = quotaMeter(q.planPeriod === 'monthly' ? 'Monthly limit' : '7-day limit', q.unified7d, q.unified7dReset, q.unified7dSeenAt);
+      // The weekly reading is dropped at its reset the same way.
+      if (q.unified7d == null && q.weeklyWindowStated === true) slots[2].note = WINDOW_RESET_TEXT;
+    }
     // Show usable session capacity: a fresh session cannot bypass an empty
     // weekly bucket. Keep upstream's reading intact for routing and persistence.
     var weekly = [slots[0], slots[2]].filter(function (m) { return exhaustedMeter(m, at); });
@@ -2652,7 +2682,7 @@ export function accountCard(account, current, now) {
   // the card leads with its two windows. Token, backend and credit readings
   // are packed from slot 0, so every one is kept in order.
   var q = a.quota || {};
-  var order = q.unified5h != null || q.unified7d != null ? [1, 2, 0] : [0, 1, 2];
+  var order = statesWindows(q) ? [1, 2, 0] : [0, 1, 2];
   var bars = order.map(function (i) { return m.slots[i]; }).filter(Boolean);
   return {
     tone: providerTone(group), provider: groupLabel(group),
@@ -2879,7 +2909,7 @@ export function quotaSection(group, entries, ctx) {
   // The slots mean one thing for a plan that states windows (0 Fable, 1
   // five-hour, 2 weekly) and another for a token budget or a backend, whose
   // readings are packed from slot 0; the order is accountCard's.
-  var windowed = members.some(function (a) { var q = (a && a.quota) || {}; return q.unified5h != null || q.unified7d != null; });
+  var windowed = members.some(function (a) { return statesWindows(a && a.quota); });
   var order = windowed ? [1, 2, 0] : [0, 1, 2];
   var built = order.filter(function (slot) { return read.some(function (r) { return r.slots[slot]; }); }).map(function (slot) {
     var pool = poolSummary(members, slot, c.fable, at);
@@ -4149,14 +4179,14 @@ export const RESET_ALERT_NEW_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long an action's result stays above its account card. */
 export const CARD_NOTE_MAX_AGE_MS = 60 * 1000;
 
-/** What a 5-hour meter says in place of a figure once its window has reset unread. A page constant too: see SHARED_CONSTS. */
-export const SESSION_RESET_TEXT = 'Reset · not read since';
+/** What a window's meter says in place of a figure once it has reset unread. A page constant too: see SHARED_CONSTS. */
+export const WINDOW_RESET_TEXT = 'Reset · not read since';
 
 /** What a reset with no readable verdict says. A page constant too: see SHARED_CONSTS. */
 export const REDEEM_UNCERTAIN_TEXT = 'no answer to the reset; it may still have gone through. Refresh quota to check before trying again.';
 
 const SHARED_HELPERS = [
-  scopedWeeklyRows, accountTokens, modelLabel, recentModelLabels, providerLabel, thresholdBadgeText, accountBadges, sessionRows, sessionPinsText, filterSessionRows, sortRows, uniqSorted,
+  scopedWeeklyRows, withSeenAt, accountTokens, modelLabel, recentModelLabels, providerLabel, thresholdBadgeText, accountBadges, sessionRows, sessionPinsText, filterSessionRows, sortRows, uniqSorted,
   switchRequest, switchOutcome, accountControlRequest, accountControlOutcome, thresholdRequest, thresholdPercentText, thresholdOutcome, routeRows, refusedUpstream, problems, usageFor,
   probeIntervalOptions, probeIntervalRequest, probeIntervalOutcome, instanceNameRequest, instanceNameOutcome, instanceAddressRequest, instanceAddressOutcome, linkSelfWithAddress, selfInstanceLabel, updateRequest, updateRowView, updateOutcome,
   passwordLoginRequest, passwordLoginOutcome, dashboardLoginRequest, dashboardLoginOutcome,
@@ -4164,7 +4194,7 @@ const SHARED_HELPERS = [
   canRefreshQuota, refreshQuotaRequest, refreshQuotaOutcome, lastQuotaReadAt, quotaProbeNote, refreshQuotaButtonState, accountNotes, probeRetryAt, clockText, creditText,
   codexResetsLeft, codexResetsSummary, canRedeemReset, redeemResetRequest, redeemResetOutcome, resetClickStep,
   codexResetExpiry, shortDate, resetsLeftText, resetCreditAlerts,
-  meterTone, quotaMeter, exhaustedMeter, fableLabel, accountMeters, accountQuotaExhausted, poolSummary, accountGroup, groupLabel, providerTabs,
+  meterTone, quotaMeter, exhaustedMeter, fableLabel, statesWindows, accountMeters, accountQuotaExhausted, poolSummary, accountGroup, groupLabel, providerTabs,
   servingOnExtraUsage, fmtUntil, resolveSwitchThreshold, resolveFleetThreshold, resolveMaxUsage, accountState, overviewFleet, overviewHeadline, restingText, trafficScale, wavePath, requestStrip,
   accountStatusText, accountInState, accountFilter, accountCard, isCurrentAccount, quotaCell, quotaRow, nextQuotaSort, quotaSection, parseTs, fmtAgo,
   mergeLogEvents, filterLogEvents, logEventFailed, logStatusChip, logSearchMatch, logTime, logRow, logEventClient, logEventTone, logReading, logCountText,
@@ -4193,7 +4223,7 @@ const SHARED_CONSTS = [
   `var THRESHOLD_BUCKET_LABELS = ${JSON.stringify(THRESHOLD_BUCKET_LABELS)};`,
   `var USAGE_VIEWS = ${JSON.stringify(USAGE_VIEWS)};`,
   `var CARD_NOTE_MAX_AGE_MS = ${CARD_NOTE_MAX_AGE_MS};`,
-  `var SESSION_RESET_TEXT = ${JSON.stringify(SESSION_RESET_TEXT)};`,
+  `var WINDOW_RESET_TEXT = ${JSON.stringify(WINDOW_RESET_TEXT)};`,
   `var REDEEM_UNCERTAIN_TEXT = ${JSON.stringify(REDEEM_UNCERTAIN_TEXT)};`,
   `var LOG_KINDS = ${JSON.stringify(LOG_KINDS)};`,
   `var ACCOUNT_STATES = ${JSON.stringify(ACCOUNT_STATES)};`,
@@ -5586,6 +5616,8 @@ ${SHARED_HELPERS}
       lines.push((cell.reset.kind === 'back' ? 'Back ' : 'Resets ') + fmtClock(cell.reset.at));
       lines.push('in ' + fmtUntil((cell.reset.at - Date.now()) / 1000));
     }
+    // How old the reading is, beside a note that may say a newer one is late.
+    if (typeof cell.seenAt === 'number') lines.push('read ' + fmtAgo(cell.seenAt));
     var r = el('div', 'q-bmr mono');
     lines.forEach(function (t) { r.appendChild(el('span', '', t)); });
     box.appendChild(r);

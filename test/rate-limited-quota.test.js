@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { renderStatus, probeRetryAt, clockText, rateLimitedProbeText, rateLimitedProbeLines } from '../src/status-renderer.js';
 import {
   renderDashboardHtml, refreshQuotaOutcome, quotaProbeNote, refreshQuotaButtonState, accountNotes, lastQuotaReadAt,
-  accountMeters, quotaRow, quotaMeter, SESSION_RESET_TEXT,
+  accountMeters, quotaRow, quotaMeter, scopedWeeklyRows, statesWindows, quotaSection, WINDOW_RESET_TEXT,
 } from '../src/dashboard.js';
 
 // A fixed instant: every time below is relative to it, so nothing reads the clock.
@@ -174,10 +174,10 @@ test('a rate-limited quota row keeps drawing its last bars, with the note and th
 test('a 5-hour window that reset unread says so in place of a bare "?"', () => {
   const reset = accountMeters({ provider: 'anthropic', quota: { unified5h: null, sessionWindowStated: true, unified7d: 0.4, unified7dReset: NOW + 86_400_000 } }, undefined, NOW);
   assert.equal(reset.slots[1].left, null);
-  assert.equal(reset.slots[1].note, SESSION_RESET_TEXT);
-  assert.equal(SESSION_RESET_TEXT, 'Reset · not read since');
+  assert.equal(reset.slots[1].note, WINDOW_RESET_TEXT);
+  assert.equal(WINDOW_RESET_TEXT, 'Reset · not read since');
   const row = quotaRow({ provider: 'anthropic', name: 'demo-a', quota: { unified5h: null, sessionWindowStated: true, unified7d: 0.4 } }, { now: NOW, columns: [1, 2, 0] });
-  assert.deepEqual(row.cells[0].reset, { kind: 'note', at: null, text: SESSION_RESET_TEXT });
+  assert.deepEqual(row.cells[0].reset, { kind: 'note', at: null, text: WINDOW_RESET_TEXT });
 
   const never = accountMeters({ provider: 'anthropic', quota: { unified5h: null, unified7d: 0.4 } }, undefined, NOW);
   assert.equal(never.slots[1].note, undefined, 'never read is still "no reading yet"');
@@ -200,10 +200,10 @@ test('quotaMeter keeps when a reading was taken, and only for a reading', () => 
 
 test('the page ships the rate-limit helpers and the reset wording', () => {
   const html = renderDashboardHtml();
-  for (const fn of [probeRetryAt, clockText, refreshQuotaOutcome, quotaProbeNote, refreshQuotaButtonState, accountNotes, lastQuotaReadAt]) {
+  for (const fn of [probeRetryAt, clockText, refreshQuotaOutcome, quotaProbeNote, refreshQuotaButtonState, accountNotes, lastQuotaReadAt, statesWindows, scopedWeeklyRows]) {
     assert.ok(html.includes(fn.toString()), `${fn.name} not serialized into the page`);
   }
-  assert.ok(html.includes(`var SESSION_RESET_TEXT = ${JSON.stringify(SESSION_RESET_TEXT)};`));
+  assert.ok(html.includes(`var WINDOW_RESET_TEXT = ${JSON.stringify(WINDOW_RESET_TEXT)};`));
 });
 
 // ── end to end with the probe's own rows (#72) ───────────────────────────────
@@ -240,4 +240,49 @@ test('the probe\'s own rate-limited row and 409 read as a delay in every view', 
   const after = row.retryAt;
   assert.equal(refreshQuotaButtonState(row, after).disabled, false);
   assert.equal(quotaProbeNote(am.accounts[0], row, after), null);
+});
+
+// ── review round 1: both windows reset unread, and every reading's age ──────
+
+test('an account whose 5-hour and weekly windows both reset unread still shows both, each saying so', () => {
+  // What _clearExpiredQuotas leaves once both resets pass: no readings, the plan's word kept.
+  const quota = { unified5h: null, unified7d: null, sessionWindowStated: true, weeklyWindowStated: true };
+  assert.equal(statesWindows(quota), true);
+  const m = accountMeters({ provider: 'anthropic', quota }, undefined, NOW);
+  assert.equal(m.text, null, 'not "quota unknown"');
+  assert.equal(m.slots[1].note, WINDOW_RESET_TEXT);
+  assert.equal(m.slots[2].note, WINDOW_RESET_TEXT);
+  const section = quotaSection('anthropic', [{ account: { provider: 'anthropic', name: 'demo-a', quota } }], { now: NOW });
+  assert.deepEqual(section.columns.map(c => c.label), ['5-hour limit', '7-day limit'], 'the windowed columns, not a token column');
+  assert.deepEqual(section.rows[0].cells.map(c => c.reset.text), [WINDOW_RESET_TEXT, WINDOW_RESET_TEXT]);
+
+  assert.equal(statesWindows({}), false, 'never read: unknown, as before');
+  assert.equal(statesWindows({ sessionWindowStated: false, weeklyWindowStated: null }), false);
+  const week = accountMeters({ provider: 'anthropic', quota: { unified5h: 0.2, unified7d: null, weeklyWindowStated: null } }, undefined, NOW);
+  assert.equal(week.slots[2].note, undefined, 'a weekly window never read is still unread, not reset');
+});
+
+test('family readings carry their own age, which can differ from the newest', () => {
+  const quota = {
+    unified5h: 0.1, unified5hSeenAt: NOW - 60_000, unified7d: 0.2, unified7dSeenAt: NOW - 60_000,
+    unified7dFable: 0.5, unified7dFableSeenAt: NOW - 3 * 3600_000, unified7dSonnet: 0.3, unified7dSonnetSeenAt: NOW - 2 * 3600_000,
+  };
+  const m = accountMeters({ provider: 'anthropic', quota }, undefined, NOW);
+  assert.equal(m.slots[0].seenAt, NOW - 3 * 3600_000, 'Fable');
+  assert.equal(m.extra[0].seenAt, NOW - 2 * 3600_000, 'Sonnet');
+  assert.equal(lastQuotaReadAt({ quota }), NOW - 60_000, 'the note gives the newest; each bar its own');
+  const row = quotaRow({ provider: 'anthropic', name: 'demo-a', quota }, { now: NOW, columns: [1, 2, 0] });
+  assert.deepEqual(row.cells.map(c => c.seenAt), [NOW - 60_000, NOW - 60_000, NOW - 3 * 3600_000]);
+  assert.equal(row.extra[0].seenAt, NOW - 2 * 3600_000);
+});
+
+test('a listed family bucket takes the dedicated field\'s time only while it is the same reading', () => {
+  const rows = scopedWeeklyRows({
+    scopedWeekly: { fable: { utilization: 0.5, resetAt: 1 }, opus: { utilization: 0.4, resetAt: 2 }, haiku: { utilization: 0.1, resetAt: 3, seenAt: 77 } },
+    unified7dFable: 0.5, unified7dFableSeenAt: 99,
+  });
+  const by = Object.fromEntries(rows.map(r => [r.family, r.seenAt]));
+  assert.deepEqual(by, { fable: 99, haiku: 77, opus: undefined });
+  const moved = scopedWeeklyRows({ scopedWeekly: { fable: { utilization: 0.5, resetAt: 1 } }, unified7dFable: 0.6, unified7dFableSeenAt: 99 });
+  assert.equal(moved[0].seenAt, undefined, 'headers moved the field on: its time is not this reading\'s');
 });
