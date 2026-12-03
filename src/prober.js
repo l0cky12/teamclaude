@@ -158,6 +158,9 @@ export class Prober {
           const account = accounts[next++];
           const wait = this.jitterMs();
           if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+          // The queue can take a while, so ask again: an account disabled, or
+          // whose sign-in was rejected, while it waited is no longer read.
+          if (!this._probeable(account) || !probeApplicable(account)) continue;
           await this.probeAccount(account);
         }
       };

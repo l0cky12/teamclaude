@@ -688,6 +688,36 @@ test('fetchUsage hands the caller\'s signal to the request, so the probe can can
   assert.equal(seen, abort.signal);
 });
 
+test('an account disabled while it waits in a fleet cycle is not read', async () => {
+  const names = ['a', 'b', 'c', 'd', 'e'];
+  const am = new AccountManager(names.map(name => oauth(name)), 0.98);
+  const held = heldReads();
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, probeFn: held.probeFn, log: () => {} });
+  const cycle = prober.probeAll();
+  await settle();
+  am.accounts[3].disabled = true;
+  held.pending.splice(0).forEach(release => release());
+  await settle();
+  held.pending.splice(0).forEach(release => release());
+  await cycle;
+  assert.deepEqual(held.read, ['t-a', 't-b', 't-c', 't-e']);
+});
+
+test('probeDisabledAccounts still reads an account disabled while it waits in a fleet cycle', async () => {
+  const names = ['a', 'b', 'c', 'd'];
+  const am = new AccountManager(names.map(name => oauth(name)), 0.98);
+  const held = heldReads();
+  const prober = new Prober(am, { jitterMs: () => 0, intervalMs: 0, config: { probeDisabledAccounts: true }, probeFn: held.probeFn, log: () => {} });
+  const cycle = prober.probeAll();
+  await settle();
+  am.accounts[3].disabled = true;
+  held.pending.splice(0).forEach(release => release());
+  await settle();
+  held.pending.splice(0).forEach(release => release());
+  await cycle;
+  assert.deepEqual(held.read, ['t-a', 't-b', 't-c', 't-d']);
+});
+
 test('a fleet cycle still in flight skips the next one', async () => {
   const am = new AccountManager([oauth('a'), oauth('b')], 0.98);
   const held = heldReads();
