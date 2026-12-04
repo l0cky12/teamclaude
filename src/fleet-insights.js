@@ -140,7 +140,8 @@ export class FleetCache {
    * for a failure, while it is too soon to ask again), else a read that is
    * waited for at most the grace. A read that outlasts it carries on and lands
    * in the cache for the next one; this one gets the last answer if there was
-   * one, or `pending`. A peer that has just failed is not waited for at all.
+   * one, or `pending`. A peer that has just failed is not asked, or waited
+   * for, at all until its cooldown is over.
    * @param {Peer} peer
    * @param {string} range
    * @param {(peer: Peer, range: string) => Promise<PeerRead>} fetch  one real read
@@ -153,6 +154,10 @@ export class FleetCache {
     if (!entry) this.entries.set(key, entry = { at: 0 });
     const age = this.now() - entry.at;
     if (entry.read && age < (entry.read.state === 'ok' ? this.freshMs : this.retryMs)) return entry.read;
+    // A machine that has just failed is off for every range: it is left
+    // alone until the cooldown ends, not asked again for each range opened.
+    const down = this.down.get(who);
+    if (down && this.now() - down.at < this.retryMs) return down.read;
     if (!entry.inflight) {
       const e = entry;
       const started = this.now();
@@ -170,9 +175,6 @@ export class FleetCache {
         land({ data: null, state: 'error', error: /** @type {Error} */ (err).message })
       ).finally(() => { e.inflight = undefined; });
     }
-    const down = this.down.get(who);
-    const recentlyDown = down && this.now() - down.at < this.retryMs ? down.read : null;
-    if (recentlyDown && !(entry.read && entry.read.state === 'ok')) return recentlyDown;
     /** @type {ReturnType<typeof setTimeout>|undefined} */
     let timer;
     const late = new Promise(resolve => { timer = setTimeout(() => resolve(null), this.graceMs); });

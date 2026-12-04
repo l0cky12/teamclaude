@@ -1795,6 +1795,42 @@ test('the Insights page shows an outline, not words, until the first reply, and 
   assert.deepEqual(page.requests, [], 'nothing left to wait for');
 });
 
+test('a machine still being read when the page is left is asked for again on coming back', async () => {
+  const page = bootPage({ manualTimers: true });
+  await page.answer(200, { accounts: [{ name: 'a', provider: 'anthropic' }], peers: [{ name: 'laptop', url: 'http://h:1', state: 'online' }] });
+  page.click('Insights');
+  const reading = { ...INSIGHTS, scope: 'all', splitDetail: true, instances: [
+    { name: 'desk', self: true, state: 'ok' }, { name: 'laptop', self: false, state: 'pending' }] };
+  await page.answer(200, reading);
+  page.click('Quota');
+  page.runTimers();
+  assert.deepEqual(page.requests, [], 'the retry does nothing while another page is open');
+  page.click('Insights');
+  assert.deepEqual(page.requests.map(r => r.url), ['/teamclaude/insights?range=30d&scope=all'], 'back on the page, it asks at once, not a minute on');
+});
+
+test('the Insights page dates what is drawn by when that was read, even from a kept range', async () => {
+  const page = bootPage();
+  const realNow = Date.now;
+  try {
+    let skew = 0;
+    Date.now = () => realNow() + skew;
+    await page.answer(200, { accounts: [{ name: 'a', provider: 'anthropic' }] });
+    page.click('Insights');
+    await page.answer(200, INSIGHTS);
+    skew += 5 * 60_000;
+    page.click('7d');
+    await page.answer(200, { ...INSIGHTS, range: '7d' });
+    assert.match(page.byId('insStamp').textContent, /^Up to date$/, 'the 7d just read');
+    page.click('30d');
+    assert.match(page.byId('insStamp').textContent, /^Updated 5 min ago$/, 'the kept 30d is five minutes old, not as fresh as the 7d');
+    await page.answer(500, {});
+    assert.match(page.byId('insStamp').textContent, /^Updated 5 min ago$/, 'a refresh that failed does not make it new');
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 // The headlines pick what every chart draws, and the pick is remembered; the
 // hero's view and the "Where it went" tabs redraw without asking again. A
 // reply from a proxy too old to estimate the cost draws the tokens.

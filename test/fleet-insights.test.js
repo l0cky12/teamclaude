@@ -382,15 +382,20 @@ test('FleetCache takes a refresh that throws as an error, never as pending for e
   assert.deepEqual([got.state, got.error], ['error', 'boom']);
 });
 
-test('FleetCache does not make another range wait for a peer that has just failed', async () => {
-  const cache = new FleetCache({ graceMs: 0 });
+test('FleetCache leaves a peer that has just failed alone for every range until the cooldown ends', async () => {
+  let clock = 0;
+  const cache = new FleetCache({ now: () => clock, retryMs: 50, graceMs: 0 });
   assert.equal((await cache.read(peer, '7d', async () => downRead)).state, 'unreachable');
   /** @type {string[]} */
   const asked = [];
   const slow = deferred();
-  const got = await cache.read(peer, '30d', (_p, range) => { asked.push(range); return /** @type {Promise<any>} */ (slow.promise); });
-  assert.equal(got.state, 'unreachable', 'down for every range, said without waiting');
-  assert.deepEqual(asked, ['30d'], 'still read in the background, so it is noticed when it comes back');
+  const fetch = (/** @type {any} */ _p, /** @type {string} */ range) => { asked.push(range); return /** @type {Promise<any>} */ (slow.promise); };
+  assert.equal((await cache.read(peer, '30d', fetch)).state, 'unreachable', 'down for every range, said at once');
+  assert.deepEqual(asked, [], 'and not contacted while it cools down');
+
+  clock += 51;
+  assert.equal((await cache.read(peer, '30d', fetch)).state, 'unreachable', 'cooldown over: asked again, the last failure stands meanwhile');
+  assert.deepEqual(asked, ['30d']);
   slow.resolve(okRead(5));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal((await cache.read(peer, '30d', async () => okRead(6))).data.marker, 5);

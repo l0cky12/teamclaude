@@ -7979,6 +7979,8 @@ ${SHARED_HELPERS}
     if (kept && kept.d) {
       ins.data = kept.d;
       ins.dataText = kept.text;
+      // The age shown is the age of what is drawn, not of the last reply.
+      ins.okAt = kept.at;
       ins.pending = false;
     } else {
       ins.pending = true;
@@ -8098,13 +8100,13 @@ ${SHARED_HELPERS}
       .then(function (d) {
         if (d) {
           var kept = keepInsights(key, d);
-          ins.okAt = kept.at;
           if (insightsPending(d)) ins.retry = setTimeout(function () { if (currentPage === 'insights') pollInsights(true); }, INSIGHTS_PENDING_MS);
           // A reply for a range or scope the page has since left is kept but
           // not drawn; the finally below asks for the one it is on now.
           if (d.range !== ins.range || (d.scope === 'all') !== (insightsScope() === 'all')) return;
           // The minute's refresh usually brings back what is on screen; a
           // redraw then would only drop the tooltip being read.
+          ins.okAt = kept.at;
           if (kept.text === ins.dataText && !ins.pending && !ins.missing && !ins.error) { insightsStamp(); return; }
           ins.dataText = kept.text;
           ins.data = d;
@@ -10254,7 +10256,8 @@ ${SHARED_HELPERS}
     if (page.key === 'logs') { renderLogs(); pollLogs(); }
     if (drawsRequestStrips(currentPage) && lastStatus && !logsRefused) pollLogs();
     hideInsightsTip();
-    if (page.key === 'insights') { renderInsights(); pollInsights(false); }
+    // A machine still being read when the page was left is asked for again at once.
+    if (page.key === 'insights') { renderInsights(); pollInsights(insightsPending(ins.data)); }
     if (page.key === 'openrouter') { renderOpenRouter(); pollOpenRouter(false); }
     if (page.key === 'settings' && lastStatus) { renderLinks(lastStatus); renderSync(lastStatus); loadUpdates(); }
     if (page.key !== 'settings' && updTimer) { clearTimeout(updTimer); updTimer = null; }
