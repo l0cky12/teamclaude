@@ -4060,7 +4060,7 @@ export function fleetMissingText(data) {
   var missed = (data && Array.isArray(data.instances) ? data.instances : []).filter(function (/** @type {any} */ m) { return m.state !== 'ok'; });
   if (!missed.length) return null;
   /** @type {Record<string, string>} */
-  var why = { unreachable: 'unreachable', refused: 'refused its key', outdated: 'too old to keep a history', error: 'could not be read' };
+  var why = { pending: 'still being read', unreachable: 'unreachable', refused: 'refused its key', outdated: 'too old to keep a history', error: 'could not be read' };
   return 'Not counted: ' + missed.map(function (/** @type {any} */ m) { return m.name + ' (' + (why[m.state] || m.state) + ')'; }).join(', ') + '.';
 }
 
@@ -4641,9 +4641,25 @@ const PAGE = `<!doctype html>
   #keybox .kerr { color: var(--bad); font-size: 13px; min-height: 1.4em; margin: 8px 0 0; }
   .thr input.pw { width: 150px; min-width: 0; text-align: left; }
   #pwSetForm { flex-wrap: wrap; }
-  .insbar { display: flex; gap: 8px 14px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
-  .insbar .lbl { color: var(--dim); font-size: 12px; }
-  .insbar .insscope { display: flex; gap: 8px 14px; align-items: center; }
+  /* The toolbar: the range and, with linked machines, whose usage, as two
+     segmented controls, and how fresh the page is on the right. It stays at
+     the top of the page while the charts scroll under it. */
+  .insbar { position: sticky; top: 0; z-index: 4; display: flex; gap: 10px 14px; flex-wrap: wrap; align-items: center; padding: 8px 0 10px; margin-bottom: 4px; background: var(--bg); }
+  .insbar .insscope { display: flex; }
+  .insbar .chips { flex-wrap: nowrap; gap: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); padding: 2px; }
+  .insbar .chip { border: 0; border-radius: 7px; padding: 5px 13px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .insbar .chip:hover { color: var(--text); background: var(--panel2); }
+  .insbar .chip.sel { color: var(--text); background: var(--panel2); box-shadow: inset 0 0 0 1px var(--line2); }
+  .insbar .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .insstamp { margin-left: auto; color: var(--dim); font-size: 12px; display: inline-flex; align-items: center; gap: 7px; }
+  .insstamp:not(:empty)::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .insstamp.busy::before { background: var(--warn); }
+  .insnotice { margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 8px; background: var(--panel); color: var(--dim); font-size: 12.5px; }
+  .insabout { margin: 4px 0 24px; color: var(--dim); font-size: 12.5px; max-width: 760px; }
+  .insabout summary { cursor: pointer; width: fit-content; padding: 2px 0; }
+  .insabout summary:hover { color: var(--text); }
+  .insabout summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .insabout p { margin-top: 6px; line-height: 1.55; }
   /* Insights is built around two numbers, the estimated API cost and the
      tokens: a hero card whose headlines are also the tabs that pick which of
      the two every chart on the page draws, then the same number by calendar
@@ -4654,29 +4670,29 @@ const PAGE = `<!doctype html>
   #insBody > .sub { margin: -4px 0 0; }
   .insgrid { display: grid; gap: 12px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
   .insgrid.one { grid-template-columns: minmax(0, 1fr); }
-  .inshero { padding: 0; overflow: hidden; }
-  .insheads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
-  .inshead { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; text-align: left; padding: 16px 20px 14px; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; }
-  .inshead:last-child { border-right: 0; }
-  button.inshead { cursor: pointer; }
-  button.inshead:hover { background: var(--panel2); }
-  button.inshead:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  /* The chosen headline: a bar in its metric's colour along the top, and a
-     wash of it fading down, so the tab and the chart under it read as one. */
-  .inshead::before, .inshead::after { content: ''; position: absolute; left: 0; right: 0; top: 0; pointer-events: none; opacity: 0; background: var(--hc, var(--accent)); }
-  .inshead::before { height: 3px; }
-  .inshead::after { bottom: 0; background: linear-gradient(180deg, var(--hc, var(--accent)), transparent 75%); }
-  .inshead.sel::before { opacity: 1; }
-  .inshead.sel::after { opacity: .09; }
+  .insheads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .inshead { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; text-align: left; padding: 14px 16px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); font: inherit; overflow: hidden; }
+  button.inshead { cursor: pointer; transition: border-color .15s, background-color .15s; }
+  button.inshead:hover { border-color: var(--line2); background: var(--panel2); }
+  button.inshead:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .inshead.sel { border-color: color-mix(in srgb, var(--hc) 55%, var(--line)); background: color-mix(in srgb, var(--hc) 8%, var(--panel)); box-shadow: inset 0 2px 0 var(--hc); }
   .inshead .l { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; }
   .inshead .l i { width: 8px; height: 8px; border-radius: 2px; background: var(--hc, var(--dim)); }
-  .inshead .v { font-size: 38px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .inshead .v { font-size: 32px; font-weight: 700; letter-spacing: -.03em; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .inshead .d { color: var(--dim); font-size: 12px; }
   .inshead .n { color: var(--dim); font-size: 11.5px; opacity: .85; }
+  .inshead .kspark { display: block; align-self: stretch; margin: auto -16px 0; padding-top: 10px; min-height: 50px; }
+  .inshead .kspark svg { display: block; width: 100%; height: 40px; }
+  .inspace { padding-bottom: 14px; }
+  .inspace .v { color: var(--dim); }
   .inspill { display: inline-block; font-weight: 650; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; margin-right: 6px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
   .insproj { font-size: 10px; font-weight: 500; letter-spacing: .03em; text-transform: none; border: 1px dashed var(--dim); border-radius: 999px; padding: 0 6px; }
-  .inspace .v { color: var(--dim); }
-  .insherob { padding: 14px 16px 10px; }
+  /* The chosen metric over time on the left, where it went on the right. */
+  .insmain { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .insh > div:first-child { flex: 1 1 200px; min-width: 0; }
+  .inschartcard .insh b { white-space: nowrap; }
+  #insBody .inschartcard { padding: 16px 18px 12px; }
+  #insBody .insside { padding: 16px 18px 12px; }
   .insh { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
   .insh b { font-size: 13.5px; }
   .insh .s { display: block; color: var(--dim); font-size: 12px; }
@@ -4697,7 +4713,7 @@ const PAGE = `<!doctype html>
   .insw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
   .insl { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 8px; vertical-align: 3px; }
   .inslegw { overflow-x: auto; margin-top: 8px; }
-  .inslegt { width: 100%; max-width: 760px; border-collapse: collapse; font-size: 12.5px; }
+  .inslegt { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .inslegt th { color: var(--dim); font-weight: 500; font-size: 11.5px; text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
   .inslegt td { padding: 4px 8px; border-bottom: 1px solid var(--igrid); white-space: nowrap; }
   .inslegt .num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -4747,20 +4763,41 @@ const PAGE = `<!doctype html>
   .instip .insrow.sum { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 3px; font-weight: 600; }
   .instip .insrow.why { display: block; color: var(--dim); font-size: 11px; margin-top: 4px; white-space: normal; }
   .instv { max-height: 320px; overflow: auto; }
+  /* Wide enough, the breakdown sits beside the chart; the rows then have
+     less room, so the bar and the second figure move to a line of their own. */
+  @media (min-width: 1360px) {
+    .insmain { grid-template-columns: minmax(0, 1fr) 380px; }
+    .insside .insh { flex-direction: column; gap: 10px; }
+    .insside .insh > div:first-child { flex: none; }
+    .insside .instools { justify-content: flex-start; }
+    .insside .inseg button { padding: 3px 8px; }
+    .insside .insrank { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'n v' 'b a'; row-gap: 5px; padding: 9px 2px; }
+    .insside .insrank .a { text-align: right; }
+    .insside .insrank.np { grid-template-areas: 'n v' 'a a'; }
+    .insside .insrank.np .t { display: none; }
+    .insside .insrank.np .a { text-align: left; }
+  }
   @media (max-width: 1080px) {
     .insgrid { grid-template-columns: minmax(0, 1fr); }
+    .insheads { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 760px) {
-    .insheads { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .inshead:nth-child(2) { border-right: 0; }
-    .inspace { grid-column: 1 / -1; border-top: 1px solid var(--line); }
-    .inshead .v { font-size: 30px; }
+    .inshead .v { font-size: 28px; }
   }
   @media (max-width: 560px) {
-    .inshead { padding: 12px 14px 10px; }
-    .inshead .v { font-size: 25px; }
-    .insherob { padding: 12px 12px 8px; }
+    .insbar { position: static; gap: 8px; }
+    .insbar .chips { max-width: 100%; overflow-x: auto; }
+    .insbar .chip { padding: 5px 10px; }
+    .insstamp { margin-left: 0; width: 100%; }
+    .insheads { gap: 8px; }
+    .inshead { padding: 12px 12px 0; }
+    .inshead .kspark { margin: auto -12px 0; }
+    .inshead .v { font-size: 24px; }
+    .insheads .inshead:first-child, .inspace { grid-column: 1 / -1; }
+    .inspace { padding-bottom: 12px; }
+    #insBody .inschartcard, #insBody .insside { padding: 12px 12px 8px; }
     .insh { flex-wrap: wrap; }
+    .instools { justify-content: flex-start; }
     .inslegt .opt { display: none; }
     .insrank { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'n v' 'b b'; }
     .insrank .a { display: none; }
@@ -4770,6 +4807,12 @@ const PAGE = `<!doctype html>
     .insrank.np .t { display: none; }
     .insrank.np .a { display: block; text-align: left; }
   }
+  /* The outline shown while the first reply is out. */
+  .insbone { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); animation: insPulse 1.4s ease-in-out infinite; }
+  .insheads.insskel .insbone { min-height: 132px; }
+  .insmain.insskel .insbone { min-height: 440px; }
+  @keyframes insPulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+  @media (prefers-reduced-motion: reduce) { .insbone { animation: none; } }
   @media (max-width: 900px) {
     .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
     .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 12px; }
@@ -5138,13 +5181,16 @@ const PAGE = `<!doctype html>
 
     <section id="page-insights" style="display:none">
       <div class="insbar">
-        <span id="insScopeWrap" class="insscope" style="display:none"><span class="lbl">Machines</span><div id="insScope" class="chips"></div></span>
-        <span class="lbl">Range</span><div id="insRange" class="chips"></div>
-        <span class="lbl">Split by</span><div id="insSplit" class="chips"></div>
+        <div id="insScopeWrap" class="insscope" style="display:none"><div id="insScope" class="chips" role="group" aria-label="Machines"></div></div>
+        <div id="insRange" class="chips" role="group" aria-label="Range"></div>
+        <span id="insStamp" class="insstamp" role="status"></span>
       </div>
       <p class="sub" id="insNote" style="display:none"></p>
       <div id="insBody"></div>
-      <p class="hint">The API cost is an estimate: what these tokens would cost at the providers' list prices, with cache writes at the 5-minute rate. Third-party backends and unknown models are not priced. Anything marked projected, or drawn with a dashed edge, is a projection from recent full days, not a measurement. Tokens include cache reads and writes. Days follow each proxy's clock; a year of days and the last 48 hours are kept in its state file.</p>
+      <details class="insabout">
+        <summary>How these figures are made</summary>
+        <p>The API cost is an estimate: what these tokens would cost at the providers' list prices, with cache writes at the 5-minute rate. Third-party backends and unknown models are not priced. Anything marked projected, or drawn with a dashed edge, is a projection from recent full days, not a measurement. Tokens include cache reads and writes. Days follow each proxy's clock; a year of days and the last 48 hours are kept in its state file.</p>
+      </details>
     </section>
 
     <section id="page-accounts" style="display:none">
@@ -7890,7 +7936,7 @@ ${SHARED_HELPERS}
   // the instance shown. "All" is asked of the machine the page was opened on,
   // whichever instance the picker shows: that is the one whose links reach
   // the rest. Offered only while it has linked instances, and the default then.
-  var INS_SCOPES = [{ key: 'all', label: 'All' }, { key: 'local', label: 'This one' }];
+  var INS_SCOPES = [{ key: 'all', label: 'All machines' }, { key: 'local', label: 'This one' }];
   var INS_SCOPE_KEY = 'teamclaude-insights-scope';
   // The page is built around two numbers. The headline picked is the one
   // every chart draws, and is remembered: someone who reads the page for the
@@ -7904,7 +7950,7 @@ ${SHARED_HELPERS}
   // Rows "Where it went" draws; the Table view has every one.
   var INS_BY_ROWS = 8;
   var INSIGHTS_REFRESH_MS = 60 * 1000;
-  var ins = { charts: [], hidden: Object.create(null), range: '30d', split: 'provider', scope: localStorage.getItem(INS_SCOPE_KEY) === 'local' ? 'local' : 'all', metric: localStorage.getItem(INS_METRIC_KEY) === 'tokens' ? 'tokens' : 'cost', view: 'daily', by: 'model', focus: null, focusables: Object.create(null), dataText: '', linked: 0, asked: '', data: null, error: null, missing: false, pending: false, at: 0, inFlight: false, tables: Object.create(null), chips: [], drawn: '' };
+  var ins = { cache: Object.create(null), retry: null, okAt: 0, charts: [], hidden: Object.create(null), range: '30d', split: 'provider', scope: localStorage.getItem(INS_SCOPE_KEY) === 'local' ? 'local' : 'all', metric: localStorage.getItem(INS_METRIC_KEY) === 'tokens' ? 'tokens' : 'cost', view: 'daily', by: 'model', focus: null, focusables: Object.create(null), dataText: '', linked: 0, asked: '', data: null, error: null, missing: false, pending: false, at: 0, inFlight: false, tables: Object.create(null), chips: [], drawn: '' };
 
   // The scope the page draws: "all" needs this machine to have linked instances.
   function insightsScope() {
@@ -7920,17 +7966,33 @@ ${SHARED_HELPERS}
   var insTip = null;
   var insGrad = 0;
 
+  // What a reply is kept under: which machine's page this is (peer), the range
+  // and the scope. A range already read is drawn from here the moment its chip
+  // is pressed, and read again behind it.
+  function insightsKey(range, scope) {
+    return (peer || '') + '|' + range + '|' + scope;
+  }
+  // Draw what is kept for the range and scope now chosen, if anything is:
+  // otherwise the chart on screen stays, dimmed, until the reply comes.
+  function showKeptInsights() {
+    var kept = ins.cache[insightsKey(ins.range, insightsScope())];
+    if (kept && kept.d) {
+      ins.data = kept.d;
+      ins.dataText = kept.text;
+      ins.pending = false;
+    } else {
+      ins.pending = true;
+    }
+  }
+
   function buildInsightsControls() {
 
     var range = document.getElementById('insRange');
-    var split = document.getElementById('insSplit');
     INS_RANGES.forEach(function (o) {
       var b = button('chip', o.label, function () {
         if (ins.range === o.key) return;
-        // The chart on screen stays, dimmed, until the new range arrives,
-        // rather than the page jumping to empty and back.
         ins.range = o.key;
-        ins.pending = true;
+        showKeptInsights();
         markInsightsChips();
         renderInsights();
         pollInsights(true);
@@ -7938,18 +8000,13 @@ ${SHARED_HELPERS}
       range.appendChild(b);
       ins.chips.push({ group: 'range', key: o.key, btn: b });
     });
-    INS_SPLITS.forEach(function (o) {
-      var b = button('chip', o.label, function () { ins.split = o.key; markInsightsChips(); renderInsights(); });
-      split.appendChild(b);
-      ins.chips.push({ group: 'split', key: o.key, btn: b, fleet: !!o.fleet });
-    });
     var scope = document.getElementById('insScope');
     INS_SCOPES.forEach(function (o) {
       var b = button('chip', o.label, function () {
         if (ins.scope === o.key) return;
         ins.scope = o.key;
         localStorage.setItem(INS_SCOPE_KEY, o.key);
-        ins.pending = true;
+        showKeptInsights();
         markInsightsChips();
         renderInsights();
         pollInsights(true);
@@ -7976,13 +8033,11 @@ ${SHARED_HELPERS}
   }
 
   function markInsightsChips() {
-    var fleet = !!(ins.data && ins.data.scope === 'all');
     document.getElementById('insScopeWrap').style.display = ins.linked > 0 ? '' : 'none';
     ins.chips.forEach(function (c) {
-      var on = c.group === 'range' ? c.key === ins.range : c.group === 'scope' ? c.key === insightsScope() : c.key === insightsSplit();
+      var on = c.group === 'range' ? c.key === ins.range : c.key === insightsScope();
       c.btn.className = on ? 'chip sel' : 'chip';
-      // "Machine" splits a sum of machines; one machine has nothing to split.
-      if (c.fleet) c.btn.style.display = fleet ? '' : 'none';
+      c.btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
   }
 
@@ -7999,6 +8054,25 @@ ${SHARED_HELPERS}
     if (ins.chips.length) markInsightsChips();
   }
 
+  // Ask for one range and scope. The reply is kept either way; whether it is
+  // drawn is the caller's business.
+  function fetchInsights(range, scope) {
+    var url = '/teamclaude/insights?range=' + encodeURIComponent(range);
+    return fetch(scope === 'all' ? url + '&scope=all' : at(url), { headers: { 'x-api-key': localStorage.getItem(KEY) || '' } });
+  }
+
+  function keepInsights(key, d) {
+    ins.cache[key] = { d: d, text: JSON.stringify(d), at: Date.now() };
+    return ins.cache[key];
+  }
+
+  // A linked machine that has not answered yet is summed in as soon as it
+  // does: the page asks again in a moment instead of waiting a minute.
+  var INSIGHTS_PENDING_MS = 1500;
+  function insightsPending(d) {
+    return !!(d && d.scope === 'all' && Array.isArray(d.instances) && d.instances.some(function (m) { return m.state === 'pending'; }));
+  }
+
   function pollInsights(force) {
     var scope = insightsScope();
     if (ins.inFlight || (scope === 'local' && peer && !peerChecked)) return;
@@ -8011,8 +8085,9 @@ ${SHARED_HELPERS}
     ins.asked = want;
     ins.inFlight = true;
     var range = ins.range;
-    var url = '/teamclaude/insights?range=' + encodeURIComponent(range);
-    fetch(scope === 'all' ? url + '&scope=all' : at(url), { headers: { 'x-api-key': localStorage.getItem(KEY) || '' } })
+    var key = insightsKey(range, scope);
+    clearTimeout(ins.retry);
+    fetchInsights(range, scope)
       .then(function (res) {
         if (res.status === 401 || res.status === 403) { localStorage.removeItem(KEY); showKeybox(); return null; }
         // A linked instance on an older proxy has no history to read.
@@ -8022,14 +8097,16 @@ ${SHARED_HELPERS}
       })
       .then(function (d) {
         if (d) {
-          // A reply for a range or scope the page has since left is not
-          // drawn; the finally below asks for the one it is on now.
+          var kept = keepInsights(key, d);
+          ins.okAt = kept.at;
+          if (insightsPending(d)) ins.retry = setTimeout(function () { if (currentPage === 'insights') pollInsights(true); }, INSIGHTS_PENDING_MS);
+          // A reply for a range or scope the page has since left is kept but
+          // not drawn; the finally below asks for the one it is on now.
           if (d.range !== ins.range || (d.scope === 'all') !== (insightsScope() === 'all')) return;
           // The minute's refresh usually brings back what is on screen; a
           // redraw then would only drop the tooltip being read.
-          var text = JSON.stringify(d);
-          if (text === ins.dataText && !ins.pending && !ins.missing && !ins.error) return;
-          ins.dataText = text;
+          if (kept.text === ins.dataText && !ins.pending && !ins.missing && !ins.error) { insightsStamp(); return; }
+          ins.dataText = kept.text;
           ins.data = d;
           ins.missing = false;
           ins.pending = false;
@@ -8039,7 +8116,10 @@ ${SHARED_HELPERS}
         renderInsights();
       })
       .catch(function (e) { ins.error = e.message; ins.pending = false; renderInsights(); })
-      .finally(function () { ins.inFlight = false; if (ins.range + '|' + insightsScope() !== want) pollInsights(true); });
+      .finally(function () {
+        ins.inFlight = false;
+        if (ins.range + '|' + insightsScope() !== want) pollInsights(true);
+      });
   }
 
   var OPENROUTER_REFRESH_MS = 60 * 1000;
@@ -8910,16 +8990,22 @@ ${SHARED_HELPERS}
     return card;
   }
 
-  // The hero's headlines: the estimated cost and the tokens, each a tab
-  // that picks the metric every chart draws, and the pace of the one picked.
-  function heroHeads(card, d, metric) {
+  // The four figures across the top: the estimated cost and the tokens, each
+  // a tab that picks the metric every chart draws, then the requests, then
+  // where the one picked is heading. The first three carry a small chart of
+  // the range, so a figure is read against its own shape.
+  function kpiTiles(parent, d, metric) {
     var heads = el('div', 'insheads');
+    // In the page before the small charts go in: each measures its cell.
+    parent.appendChild(heads);
+    var from = recordedFrom(d);
     ['cost', 'tokens'].forEach(function (k) {
       var h = insightsHeadline(d, k);
       var mt = INS_METRICS[k];
       // A cost with no estimate (costEstimated) has no tab to pick.
       var can = k === 'tokens' || costEstimated(d);
       var b = el(can ? 'button' : 'div', 'inshead' + (k === metric ? ' sel' : ''));
+      heads.appendChild(b);
       b.style.cssText = '--hc: ' + mt.color;
       if (can) {
         b.type = 'button';
@@ -8943,9 +9029,30 @@ ${SHARED_HELPERS}
       if (h.change) dl.appendChild(el('span', 'inspill', h.change));
       dl.appendChild(el('span', '', h.vs));
       b.appendChild(dl);
-      if (h.note) b.appendChild(el('span', 'n', h.note));
-      heads.appendChild(b);
+      // The tokens' note is the request count, which has a tile of its own.
+      if (h.note && k !== 'tokens') b.appendChild(el('span', 'n', h.note));
+      var sp = el('span', 'kspark');
+      b.appendChild(sp);
+      if (can) kpiSpark(sp, d, insightsTotals(d, k), mt.color, from);
     });
+    var t = d.totals || {};
+    var reqs = t.requests || 0;
+    var rc = d.previous ? insightsChange(reqs, d.previous.requests || 0, d.range) : null;
+    var rq = el('div', 'inshead insreq');
+    heads.appendChild(rq);
+    rq.style.cssText = '--hc: var(--is3)';
+    var rl = el('span', 'l');
+    rl.appendChild(el('i'));
+    rl.appendChild(el('span', '', 'Requests'));
+    rq.appendChild(rl);
+    rq.appendChild(el('span', 'v', Math.round(reqs).toLocaleString('en-US')));
+    var rd = el('span', 'd');
+    if (rc && rc.pill) rd.appendChild(el('span', 'inspill', rc.pill));
+    rd.appendChild(el('span', '', rc ? rc.vs : 'every response that reported usage'));
+    rq.appendChild(rd);
+    var rs = el('span', 'kspark');
+    rq.appendChild(rs);
+    kpiSpark(rs, d, d.requests || [], 'var(--is3)', from);
     var pace = insightsPace(d, metric);
     var pc = el('div', 'inshead inspace');
     pc.style.cssText = '--hc: ' + INS_METRICS[metric].color;
@@ -8956,9 +9063,76 @@ ${SHARED_HELPERS}
     pc.appendChild(el('span', 'v', pace ? pace.text : '—'));
     pc.appendChild(el('span', 'd', pace ? pace.sub : d.unit === 'hour' ? 'nothing spent in these hours' : 'needs a full day on record'));
     if (pace && pace.against) pc.appendChild(el('span', 'd', pace.against));
-    if (pace) pc.appendChild(el('span', 'n', pace.how));
+    if (pace) {
+      var how = el('span', 'n', pace.how);
+      pc.appendChild(how);
+    }
     heads.appendChild(pc);
-    card.appendChild(heads);
+  }
+
+  // A figure's shape over the range: a line with a soft fill, the bucket still
+  // filling drawn open, and buckets from before recording began left out.
+  function kpiSpark(host, d, values, color, from) {
+    var n = values.length;
+    if (n < 2) return;
+    var W = Math.max(80, host.clientWidth || 200);
+    var H = 40;
+    var max = 0;
+    values.forEach(function (v, i) { if (i >= from && v > max) max = v; });
+    if (!(max > 0)) return;
+    var s = svgEl('svg', { class: 'inschart', width: W, height: H, viewBox: '0 0 ' + W + ' ' + H, 'aria-hidden': 'true' }, host);
+    var X = function (i) { return i / (n - 1) * (W - 4) + 2; };
+    var Y = function (v) { return H - 3 - (v / max) * (H - 9); };
+    var line = '';
+    var first = -1;
+    values.forEach(function (v, i) {
+      if (i < from) return;
+      if (first < 0) first = i;
+      line += (line ? 'L' : 'M') + X(i).toFixed(1) + ',' + Y(v || 0).toFixed(1);
+    });
+    if (first < 0) return;
+    var area = svgEl('path', { d: line + 'L' + X(n - 1).toFixed(1) + ',' + H + 'L' + X(first).toFixed(1) + ',' + H + 'Z' }, s);
+    paint(area, color);
+    area.style.opacity = '0.14';
+    paint(svgEl('path', { d: line, fill: 'none', 'stroke-width': 1.6, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, s), null, color);
+    var last = svgEl('circle', { cx: X(n - 1).toFixed(1), cy: Y(values[n - 1] || 0).toFixed(1), r: 2.6 }, s);
+    paint(last, color);
+  }
+
+  // The toolbar's right-hand note: how old what is drawn is, or which linked
+  // machines are still being read. Rewritten by every status poll, which is
+  // what keeps the age honest without redrawing the charts.
+  function insightsStamp() {
+    var node = document.getElementById('insStamp');
+    if (!node) return;
+    var d = ins.data;
+    var text = '';
+    var busy = false;
+    if (d && d.since != null && !ins.missing) {
+      var waiting = d.scope === 'all' && Array.isArray(d.instances) ? d.instances.filter(function (m) { return m.state === 'pending'; }) : [];
+      if (waiting.length) {
+        busy = true;
+        text = 'Reading ' + waiting.map(function (m) { return m.name; }).join(', ') + '…';
+      } else if (ins.okAt) {
+        var secs = Math.max(0, Math.round((Date.now() - ins.okAt) / 1000));
+        text = secs < 5 ? 'Up to date' : 'Updated ' + (secs < 60 ? secs + 's' : Math.round(secs / 60) + ' min') + ' ago';
+      }
+    }
+    node.textContent = text;
+    node.className = 'insstamp' + (busy ? ' busy' : '');
+  }
+
+  // Grey blocks where the four figures and the two cards will be, at their
+  // size, so the real page lands without shifting anything.
+  function insightsSkeleton(body) {
+    body.setAttribute('aria-busy', 'true');
+    var tiles = el('div', 'insheads insskel');
+    for (var i = 0; i < 4; i++) tiles.appendChild(el('div', 'insbone'));
+    body.appendChild(tiles);
+    var main = el('div', 'insmain insskel');
+    main.appendChild(el('div', 'insbone inschartcard'));
+    main.appendChild(el('div', 'insbone insside'));
+    body.appendChild(main);
   }
 
   // What the page was last drawn against: whether it could measure itself, and
@@ -9006,14 +9180,21 @@ ${SHARED_HELPERS}
     var d = ins.data;
     var msg = ins.missing ? 'This instance runs an older proxy that keeps no usage history. Update it to see Insights.'
       : ins.error ? 'Could not load insights: ' + ins.error
-      : !d ? 'Loading…'
+      : !d ? null
       : d.since == null ? 'Nothing recorded yet. Insights fill in as requests go through the proxy, starting with the first one this version serves.'
       : null;
     note.textContent = msg || '';
     note.style.display = msg ? '' : 'none';
     body.textContent = '';
+    body.removeAttribute('aria-busy');
     body.style.opacity = ins.pending ? '0.55' : '';
-    if (!d || ins.missing || d.since == null) return;
+    insightsStamp();
+    if (!d || ins.missing || d.since == null) {
+      // The page's own outline stands in while the first reply is out, so
+      // nothing moves when it lands.
+      if (!d && !ins.missing && !ins.error) insightsSkeleton(body);
+      return;
+    }
     var accounts = (lastStatus && lastStatus.accounts) || [];
     var metric = insightsMetric(d);
     var mt = INS_METRICS[metric];
@@ -9032,12 +9213,15 @@ ${SHARED_HELPERS}
     var fleet = d.scope === 'all';
     var from = recordedFrom(d);
 
-    // The hero: the two headlines, then the chosen one over time.
-    var hero = el('div', 'card inshero');
-    body.appendChild(hero);
-    heroHeads(hero, d, metric);
-    var hb = el('div', 'insherob');
-    hero.appendChild(hb);
+    // A machine that could not be counted is said first: every figure below
+    // is short by it.
+    var missed = fleet ? fleetMissingText(d) : null;
+    if (missed) body.appendChild(el('p', 'insnotice', missed));
+
+    // The four figures, then the chosen one over time beside where it went.
+    kpiTiles(body, d, metric);
+    var main = el('div', 'insmain');
+    body.appendChild(main);
     var splitKey = insightsSplit();
     var split = INS_SPLITS.filter(function (o) { return o.key === splitKey; })[0];
     var series = insightsSeries(d, splitKey, accounts, metric);
@@ -9068,10 +9252,10 @@ ${SHARED_HELPERS}
     var nonePriced = metric === 'cost' && series.length > 0 && series.every(function (sr) { return ins.hidden[sr.key] || sr.unpriced; });
     // The trend follows the series shown, so hiding one takes it out of the line too.
     var shownSum = values.map(function (_, i) { return series.reduce(function (x, sr) { return x + (ins.hidden[sr.key] ? 0 : sr.values[i] || 0); }, 0); });
-    insightsCard(hb, 'hero', heroTitle, heroSub, function (host) {
+    insightsCard(main, 'hero', heroTitle, heroSub, function (host) {
       var narrow = (host.clientWidth || 600) < 520;
       drawHero(host, d, series, {
-        view: running ? 'total' : 'daily', height: narrow ? 210 : 280, name: heroTitle, fmt: mt.fmt, axis: mt.axis,
+        view: running ? 'total' : 'daily', height: narrow ? 210 : (host.clientWidth || 0) >= 640 ? 340 : 280, name: heroTitle, fmt: mt.fmt, axis: mt.axis,
         from: from, trend: nonePriced ? null : insightsTrend(shownSum, d.unit, from), note: nonePriced ? 'not priced' : null,
         // The period before, as one figure: only against everything, not a part of it.
         ref: prevTotal != null && prevTotal > 0 && !anyHidden ? { value: prevTotal, label: 'previous ' + (hourly ? '24 hours' : parseInt(d.range, 10) + ' days') + ': ' + mt.fmt(prevTotal) } : null,
@@ -9096,12 +9280,29 @@ ${SHARED_HELPERS}
             [allUnpriced ? 'not priced' : mt.fmt(tot[i])], oth ? [ot.fmt(oth[i])] : []);
         }).reverse(),
       };
-    }, { bare: true, tools: function (tools) {
+    }, { tools: function (tools) {
+      // The split belongs to this chart alone, so it sits on the chart.
+      var splits = INS_SPLITS.filter(function (o) { return !o.fleet || fleet; });
+      segmented(tools, 'split', splits, splitKey, function (k) { ins.split = k; renderInsights(); });
       segmented(tools, 'view', [{ key: 'daily', label: hourly ? 'Per hour' : 'Per day' }, { key: 'total', label: 'Running total' }], running ? 'total' : 'daily', function (k) { ins.view = k; renderInsights(); });
-    } });
+    } }).className += ' inschartcard';
 
-    var missed = fleet ? fleetMissingText(d) : null;
-    if (missed) body.appendChild(el('p', 'sub', missed));
+    // Where it went: by model, account, provider or machine.
+    var byOpts = INS_BY.filter(function (o) { return !o.fleet || fleet; });
+    var by = byOpts.some(function (o) { return o.key === ins.by; }) ? ins.by : 'model';
+    var rows = breakdownRows(d, by, metric);
+    var unpriced = d.cost && d.cost.unpricedTokens > 0 ? ' · ' + fmtTokens(d.cost.unpricedTokens) + ' tokens not priced' : '';
+    insightsCard(main, 'by', 'Where it went', (metric === 'cost' ? 'estimated API cost' : 'tokens') + ', ' + rangeText + (metric === 'cost' ? unpriced : ''), function (host) {
+      drawBreakdown(host, d, rows, metric);
+    }, function () {
+      return { cols: [byOpts.filter(function (o) { return o.key === by; })[0].label.replace(/s$/, ''), 'Requests', 'Tokens', 'Est. API cost', 'Per million', 'Cache hit', 'Share'],
+        rows: rows.map(function (r) {
+          return [r.label + (r.group ? ' (' + r.group + ')' : ''), num(r.requests), num(r.tokens), r.cost == null ? 'not priced' : fmtUsd(r.cost),
+            r.perMillion == null ? '—' : fmtUsd(r.perMillion), r.hit == null ? '—' : (r.hit * 100).toFixed(1) + '%', r.share == null ? '—' : pctOf(r.share)];
+        }) };
+    }, { tools: function (tools) {
+      segmented(tools, 'by', byOpts, by, function (k) { ins.by = k; renderInsights(); });
+    } }).className += ' insside';
 
     // By day and by month: patterns over weeks and months, or one line saying
     // what they need (calendarNote).
@@ -9131,22 +9332,6 @@ ${SHARED_HELPERS}
       }
     }
 
-    // Where it went: by model, account, provider or machine.
-    var byOpts = INS_BY.filter(function (o) { return !o.fleet || fleet; });
-    var by = byOpts.some(function (o) { return o.key === ins.by; }) ? ins.by : 'model';
-    var rows = breakdownRows(d, by, metric);
-    var unpriced = d.cost && d.cost.unpricedTokens > 0 ? ' · ' + fmtTokens(d.cost.unpricedTokens) + ' tokens not priced' : '';
-    insightsCard(body, 'by', 'Where it went', (metric === 'cost' ? 'estimated API cost' : 'tokens') + ', ' + rangeText + (metric === 'cost' ? unpriced : ''), function (host) {
-      drawBreakdown(host, d, rows, metric);
-    }, function () {
-      return { cols: [byOpts.filter(function (o) { return o.key === by; })[0].label.replace(/s$/, ''), 'Requests', 'Tokens', 'Est. API cost', 'Per million', 'Cache hit', 'Share'],
-        rows: rows.map(function (r) {
-          return [r.label + (r.group ? ' (' + r.group + ')' : ''), num(r.requests), num(r.tokens), r.cost == null ? 'not priced' : fmtUsd(r.cost),
-            r.perMillion == null ? '—' : fmtUsd(r.perMillion), r.hit == null ? '—' : (r.hit * 100).toFixed(1) + '%', r.share == null ? '—' : pctOf(r.share)];
-        }) };
-    }, { tools: function (tools) {
-      segmented(tools, 'by', byOpts, by, function (k) { ins.by = k; renderInsights(); });
-    } });
   }
 
   function render(s) {
@@ -10007,6 +10192,7 @@ ${SHARED_HELPERS}
         if (currentPage === 'logs' || (drawsRequestStrips(currentPage) && !logsRefused)) pollLogs();
         if (currentPage === 'insights') {
           if (ins.data && ins.drawn !== insightsDrawnKey()) renderInsights();
+          else insightsStamp();
           pollInsights(false);
         }
         if (currentPage === 'openrouter') pollOpenRouter(false);

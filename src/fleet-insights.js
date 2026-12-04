@@ -18,6 +18,15 @@
 //
 // A peer that cannot be read is listed with why, and the rest are summed
 // without it: one laptop asleep should not blank the page.
+//
+// Nor should it slow the page. A machine that is off, or on a network that
+// drops packets, answers only when its timeout runs out, and the sum used to
+// wait for that on every read: eight seconds to open the page. A FleetCache
+// (one per proxy) keeps each peer's last answer instead. A fresh one is
+// reused, a failure is remembered for a while rather than asked again, and
+// an answer that is not back within a short grace is read on in the
+// background while the sum goes on without it (state `pending`; the page asks
+// again in a moment). Without a cache every read asks every peer and waits.
 
 import { peerRequest } from './peers.js';
 import { dayKey } from './usage-history.js';
@@ -27,10 +36,11 @@ import { dayKey } from './usage-history.js';
 /** @typedef {import('./peers.js').Peer} Peer */
 /**
  * One machine in the sum. `state` is `ok` when its insights were read, else
- * why not: `unreachable`, `refused` (its key in `peers` is wrong), `outdated`
- * (a proxy that keeps no history) or `error`.
+ * why not: `pending` (still being read; see FleetCache), `unreachable`,
+ * `refused` (its key in `peers` is wrong), `outdated` (a proxy that keeps no
+ * history) or `error`.
  * @typedef {{
- *   name: string, self: boolean, state: 'ok'|'unreachable'|'refused'|'outdated'|'error', error?: string,
+ *   name: string, self: boolean, state: 'ok'|'pending'|'unreachable'|'refused'|'outdated'|'error', error?: string,
  *   since: number|null, tokens: number, requests: number, cost: number, unpricedTokens: number, values: number[],
  * }} FleetInstance
  * `splitDetail` is false when a machine counted is too old to send each
@@ -41,6 +51,12 @@ import { dayKey } from './usage-history.js';
 
 /** How long one peer gets to answer before the sum goes on without it. */
 export const FLEET_PEER_TIMEOUT_MS = 8_000;
+/** How long a peer's answer is reused before the next read asks it again. */
+export const FLEET_FRESH_MS = 30_000;
+/** How long a read waits for a peer it has no fresh answer from. */
+export const FLEET_GRACE_MS = 150;
+/** How long a failed peer is left alone before it is asked again. */
+export const FLEET_RETRY_MS = 15_000;
 
 /**
  * The scope a GET /teamclaude/insights URL asks for: `all` for every linked
@@ -90,13 +106,98 @@ async function readPeer(peer, range, request, timeoutMs) {
   return { data, state: 'ok' };
 }
 
+
 /**
- * This machine's insights plus every peer's, read now.
- * @param {{ local: Insights, selfName: string, peers: Peer[], request?: typeof peerRequest, timeoutMs?: number }} opts
+ * @typedef {{ data: Insights|null, state: FleetInstance['state'], error?: string }} PeerRead
+ * @typedef {{ read?: PeerRead, at: number, inflight?: Promise<PeerRead> }} CacheEntry
+ */
+
+/**
+ * What each peer last answered, per range, so a read does not have to wait for
+ * the peers. One lives as long as the proxy; a peer is told apart by its name
+ * and address, so editing `peers` in the config starts it over.
+ */
+export class FleetCache {
+  /** @param {{ now?: () => number, freshMs?: number, graceMs?: number, retryMs?: number }} [opts] */
+  constructor({ now = Date.now, freshMs = FLEET_FRESH_MS, graceMs = FLEET_GRACE_MS, retryMs = FLEET_RETRY_MS } = {}) {
+    /** @type {Map<string, CacheEntry>} */
+    this.entries = new Map();
+    /**
+     * Peers whose last read failed, by name and address: a machine that is
+     * off is off for every range, so a range not yet read does not wait to
+     * find that out again.
+     * @type {Map<string, { read: PeerRead, at: number }>}
+     */
+    this.down = new Map();
+    this.now = now;
+    this.freshMs = freshMs;
+    this.graceMs = graceMs;
+    this.retryMs = retryMs;
+  }
+
+  /**
+   * `peer`'s insights over `range`: the cached answer while it is fresh (or,
+   * for a failure, while it is too soon to ask again), else a read that is
+   * waited for at most the grace. A read that outlasts it carries on and lands
+   * in the cache for the next one; this one gets the last answer if there was
+   * one, or `pending`. A peer that has just failed is not waited for at all.
+   * @param {Peer} peer
+   * @param {string} range
+   * @param {(peer: Peer, range: string) => Promise<PeerRead>} fetch  one real read
+   * @returns {Promise<PeerRead>}
+   */
+  async read(peer, range, fetch) {
+    const who = `${peer.name}\u0000${peer.url}`;
+    const key = `${who}\u0000${range}`;
+    let entry = this.entries.get(key);
+    if (!entry) this.entries.set(key, entry = { at: 0 });
+    const age = this.now() - entry.at;
+    if (entry.read && age < (entry.read.state === 'ok' ? this.freshMs : this.retryMs)) return entry.read;
+    if (!entry.inflight) {
+      const e = entry;
+      const started = this.now();
+      /** @param {PeerRead} read */
+      const land = read => {
+        e.read = read;
+        e.at = started;
+        if (read.state === 'ok') this.down.delete(who);
+        else if (read.state !== 'pending') this.down.set(who, { read, at: started });
+        return read;
+      };
+      e.inflight = fetch(peer, range).then(land, err =>
+        // fetch is readPeer, which catches. Anything else is a bug that
+        // must not leave the peer pending for ever.
+        land({ data: null, state: 'error', error: /** @type {Error} */ (err).message })
+      ).finally(() => { e.inflight = undefined; });
+    }
+    const down = this.down.get(who);
+    const recentlyDown = down && this.now() - down.at < this.retryMs ? down.read : null;
+    if (recentlyDown && !(entry.read && entry.read.state === 'ok')) return recentlyDown;
+    /** @type {ReturnType<typeof setTimeout>|undefined} */
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(() => resolve(null), this.graceMs); });
+    try {
+      const got = await Promise.race([entry.inflight, late]);
+      if (got) return got;
+    } finally {
+      clearTimeout(timer);
+    }
+    // Still out. The last answer is real history even if it is a little old;
+    // with none, say it is on its way rather than that the peer is down.
+    return entry.read ?? down?.read ?? { data: null, state: 'pending' };
+  }
+}
+
+/**
+ * This machine's insights plus every peer's. Read now, and waited for, unless
+ * a `cache` is given (the proxy's own).
+ * @param {{ local: Insights, selfName: string, peers: Peer[], request?: typeof peerRequest, timeoutMs?: number, cache?: FleetCache }} opts
  * @returns {Promise<FleetInsights>}
  */
-export async function fleetInsights({ local, selfName, peers, request = peerRequest, timeoutMs = FLEET_PEER_TIMEOUT_MS }) {
-  const read = await Promise.all(peers.map(p => readPeer(p, local.range, request, timeoutMs)));
+export async function fleetInsights({ local, selfName, peers, request = peerRequest, timeoutMs = FLEET_PEER_TIMEOUT_MS, cache }) {
+  /** @param {Peer} p */
+  const ask = p => readPeer(p, local.range, request, timeoutMs);
+  const read = await Promise.all(peers.map(p => cache ? cache.read(p, local.range, (q) => ask(q)) : ask(p)));
   return mergeInsights([
     { name: selfName, self: true, state: 'ok', data: local },
     ...peers.map((p, i) => ({ name: p.name, self: false, ...read[i] })),

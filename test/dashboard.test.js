@@ -1756,6 +1756,45 @@ test('the Insights page asks for history only while open, once per range, and sa
   assert.match(page.byId('insNote').textContent, /older proxy that keeps no usage history/);
 });
 
+// A range read once is kept: pressing its chip again draws it before the
+// answer to the new read comes back, instead of dimming the page until it does.
+test('the Insights page draws a range it has already read at once, and reads it again behind', async () => {
+  const page = bootPage();
+  await page.answer(200, { accounts: [{ name: 'a', provider: 'anthropic' }] });
+  page.click('Insights');
+  await page.answer(200, INSIGHTS);
+  page.click('7d');
+  await page.answer(200, { ...INSIGHTS, range: '7d' });
+  assert.equal(page.byId('insBody').style.opacity, '', 'a range read for the first time waits dimmed, then draws');
+
+  page.click('30d');
+  assert.equal(page.byId('insBody').style.opacity, '', 'the kept 30d is on screen, not dimmed');
+  assert.deepEqual(page.requests.map(r => r.url), ['/teamclaude/insights?range=30d'], 'and read again');
+  const first = page.built.length;
+  await page.answer(200, JSON.parse(JSON.stringify(INSIGHTS)));
+  assert.equal(page.built.length, first, 'an identical answer redraws nothing');
+});
+
+test('the Insights page shows an outline, not words, until the first reply, and says what is still being read', async () => {
+  const page = bootPage({ manualTimers: true });
+  await page.answer(200, { accounts: [{ name: 'a', provider: 'anthropic' }], peers: [{ name: 'laptop', url: 'http://h:1', state: 'online' }] });
+  page.click('Insights');
+  assert.equal(page.byId('insNote').style.display, 'none', 'no "Loading…" line');
+  assert.deepEqual(page.requests.map(r => r.url), ['/teamclaude/insights?range=30d&scope=all']);
+  const fleet = { ...INSIGHTS, scope: 'all', splitDetail: true, instances: [
+    { name: 'desk', self: true, state: 'ok' }, { name: 'laptop', self: false, state: 'pending' }] };
+  await page.answer(200, fleet);
+  assert.match(page.byId('insStamp').textContent, /Reading laptop/);
+  assert.deepEqual(page.requests, [], 'the next read waits for the timer');
+
+  page.runTimers();
+  assert.deepEqual(page.requests.map(r => r.url), ['/teamclaude/insights?range=30d&scope=all'], 'asked again soon, not a minute on');
+  await page.answer(200, { ...fleet, instances: [{ name: 'desk', self: true, state: 'ok' }, { name: 'laptop', self: false, state: 'ok' }] });
+  assert.doesNotMatch(page.byId('insStamp').textContent, /Reading/);
+  page.runTimers();
+  assert.deepEqual(page.requests, [], 'nothing left to wait for');
+});
+
 // The headlines pick what every chart draws, and the pick is remembered; the
 // hero's view and the "Where it went" tabs redraw without asking again. A
 // reply from a proxy too old to estimate the cost draws the tokens.

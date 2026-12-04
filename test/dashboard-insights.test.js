@@ -197,6 +197,8 @@ test('every machine at once: the machines not counted are named', () => {
   const all = { ...fleet, instances: [fleet.instances[0], fleet.instances[2]] };
   assert.equal(fleetMissingText(all), null);
   assert.equal(fleetMissingText(data), null);
+  const reading = { ...fleet, instances: [fleet.instances[0], { ...fleet.instances[1], state: 'pending' }, fleet.instances[2]] };
+  assert.equal(fleetMissingText(reading), 'Not counted: laptop (still being read).', 'a machine on its way is not called unreachable');
 });
 
 test('split by machine: one series per machine counted, coloured by its place in the list', () => {

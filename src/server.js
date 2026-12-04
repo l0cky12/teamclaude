@@ -46,7 +46,7 @@ import { envVar, legacyControlUrl } from './brand.js';
 import { clientAgent, logsAfter, requestPrompt } from './event-log.js';
 import { insightsRange } from './usage-history.js';
 import { CLIENTS, CLIENT_IDS, clientStatus, loopbackOrigin, parseClientIds, runClientAction } from './client-connect.js';
-import { fleetInsights, insightsScope } from './fleet-insights.js';
+import { fleetInsights, insightsScope, FleetCache } from './fleet-insights.js';
 import { createOpenRouterReader } from './openrouter.js';
 import { askPeerToLinkBack, configuredPeers, createPeerDirectory, hostInstanceName, instanceAddress, instanceName, joinPeerMesh, parsePeerUrl, relayToPeer, selfLinkInfo, testPeerLink } from './peers.js';
 /** @typedef {import('./types.js').CodedError} CodedError */
@@ -915,6 +915,9 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
   const upstream = config.upstream || 'https://api.anthropic.com';
   const holdMs = (config.holdSeconds || 0) * 1000;
   const peerDirectory = createPeerDirectory();
+  // What each linked machine last said to the Insights page, so reading the
+  // fleet does not wait on a machine that is slow or off (fleet-insights.js).
+  const fleetInsightsCache = new FleetCache();
   const openRouter = createOpenRouterReader(hooks.openRouterFetch ? { fetchImpl: hooks.openRouterFetch } : {});
   // Two clicks in quick succession must not both read a settings file before
   // either writes it.
@@ -1525,7 +1528,7 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
             res.end(JSON.stringify({ ok: false, error: 'a client key cannot reach linked instances' }));
             return;
           }
-          const fleet = await fleetInsights({ local: body, selfName: instanceName(config), peers: configuredPeers(config) });
+          const fleet = await fleetInsights({ local: body, selfName: instanceName(config), peers: configuredPeers(config), cache: fleetInsightsCache });
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify(fleet));
           return;
