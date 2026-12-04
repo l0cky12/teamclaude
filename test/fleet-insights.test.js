@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mergeInsights, fleetInsights, insightsScope } from '../src/fleet-insights.js';
+import { mergeInsights, fleetInsights, insightsScope, FleetCache } from '../src/fleet-insights.js';
 import { UsageHistory } from '../src/usage-history.js';
 import { AccountManager } from '../src/account-manager.js';
 import { createProxyServer } from '../src/server.js';
@@ -295,4 +295,128 @@ test('a fleet in two time zones starts its days at the earliest first day of any
   ]);
   assert.equal(m.since, 1000);
   assert.equal(m.sinceDay, '2026-11-05');
+});
+
+// FleetCache: reading the fleet must not wait for a machine that is slow or off.
+
+/** A read the test finishes by hand. */
+function deferred() {
+  /** @type {(v: any) => void} */
+  let resolve = () => {};
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+const peer = { name: 'laptop', url: 'http://h:1', apiKey: 'k' };
+const okRead = (/** @type {number} */ n = 1) => ({ data: /** @type {any} */ ({ marker: n }), state: /** @type {const} */ ('ok') });
+const downRead = { data: null, state: /** @type {const} */ ('unreachable'), error: 'timed out' };
+
+test('FleetCache reuses a fresh answer and asks again once it is old', async () => {
+  let clock = 1_000;
+  const cache = new FleetCache({ now: () => clock, freshMs: 100, retryMs: 50, graceMs: 0 });
+  let asked = 0;
+  const fetch = async () => okRead(++asked);
+  assert.equal((await cache.read(peer, '30d', fetch)).data.marker, 1);
+  clock += 99;
+  assert.equal((await cache.read(peer, '30d', fetch)).data.marker, 1, 'still fresh: not asked again');
+  clock += 2;
+  assert.equal((await cache.read(peer, '30d', fetch)).data.marker, 2, 'old: asked again');
+  assert.equal(asked, 2);
+});
+
+test('FleetCache keeps ranges and peers apart', async () => {
+  const cache = new FleetCache({ graceMs: 0 });
+  /** @type {string[]} */
+  const asked = [];
+  const fetch = async (/** @type {any} */ p, /** @type {string} */ range) => { asked.push(`${p.name}@${p.url}:${range}`); return okRead(); };
+  await cache.read(peer, '7d', fetch);
+  await cache.read(peer, '30d', fetch);
+  await cache.read({ ...peer, url: 'http://elsewhere:1' }, '7d', fetch);
+  await cache.read(peer, '7d', fetch);
+  assert.deepEqual(asked, ['laptop@http://h:1:7d', 'laptop@http://h:1:30d', 'laptop@http://elsewhere:1:7d']);
+});
+
+test('FleetCache does not wait for a slow peer: pending now, the answer on the next read', async () => {
+  const cache = new FleetCache({ graceMs: 0 });
+  const slow = deferred();
+  let asked = 0;
+  const fetch = () => { asked++; return /** @type {Promise<any>} */ (slow.promise); };
+  assert.deepEqual(await cache.read(peer, '30d', fetch), { data: null, state: 'pending' });
+  assert.deepEqual(await cache.read(peer, '30d', fetch), { data: null, state: 'pending' });
+  assert.equal(asked, 1, 'one read in flight, not one per page load');
+  slow.resolve(okRead(7));
+  assert.equal((await cache.read(peer, '30d', fetch)).data.marker, 7);
+  assert.equal(asked, 1);
+});
+
+test('FleetCache remembers a failure instead of waiting for it again', async () => {
+  let clock = 0;
+  const cache = new FleetCache({ now: () => clock, retryMs: 50, graceMs: 0 });
+  let asked = 0;
+  const fetch = async () => { asked++; return downRead; };
+  assert.equal((await cache.read(peer, '30d', fetch)).state, 'unreachable');
+  clock += 49;
+  assert.equal((await cache.read(peer, '30d', fetch)).state, 'unreachable');
+  assert.equal(asked, 1, 'too soon to ask a failed peer again');
+  clock += 2;
+  await cache.read(peer, '30d', fetch);
+  assert.equal(asked, 2);
+});
+
+test('FleetCache serves the last good answer while an old one is being refreshed', async () => {
+  let clock = 0;
+  const cache = new FleetCache({ now: () => clock, freshMs: 10, graceMs: 0 });
+  await cache.read(peer, '30d', async () => okRead(1));
+  clock += 11;
+  const refresh = deferred();
+  const got = await cache.read(peer, '30d', () => /** @type {Promise<any>} */ (refresh.promise));
+  assert.equal(got.state, 'ok');
+  assert.equal(got.data.marker, 1, 'the old answer, not a gap, while the new one is on its way');
+  refresh.resolve(okRead(2));
+  assert.equal((await cache.read(peer, '30d', async () => okRead(3))).data.marker, 2);
+});
+
+test('FleetCache takes a refresh that throws as an error, never as pending for ever', async () => {
+  const cache = new FleetCache({ graceMs: 0 });
+  const got = await cache.read(peer, '30d', async () => { throw new Error('boom'); });
+  assert.deepEqual([got.state, got.error], ['error', 'boom']);
+});
+
+test('FleetCache leaves a peer that has just failed alone for every range until the cooldown ends', async () => {
+  let clock = 0;
+  const cache = new FleetCache({ now: () => clock, retryMs: 50, graceMs: 0 });
+  assert.equal((await cache.read(peer, '7d', async () => downRead)).state, 'unreachable');
+  /** @type {string[]} */
+  const asked = [];
+  const slow = deferred();
+  const fetch = (/** @type {any} */ _p, /** @type {string} */ range) => { asked.push(range); return /** @type {Promise<any>} */ (slow.promise); };
+  assert.equal((await cache.read(peer, '30d', fetch)).state, 'unreachable', 'down for every range, said at once');
+  assert.deepEqual(asked, [], 'and not contacted while it cools down');
+
+  clock += 51;
+  assert.equal((await cache.read(peer, '30d', fetch)).state, 'unreachable', 'cooldown over: asked again, the last failure stands meanwhile');
+  assert.deepEqual(asked, ['30d']);
+  slow.resolve(okRead(5));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await cache.read(peer, '30d', async () => okRead(6))).data.marker, 5);
+  assert.equal((await cache.read(peer, '90d', async () => okRead(7))).data.marker, 7, 'back up: no longer treated as down');
+});
+
+test('fleetInsights with a cache sums what answered and lists the peer still being read', async () => {
+  const now = Date.now();
+  const desk = history(now);
+  const peerHistory = history(now);
+  peerHistory.record({ provider: 'codex', account: 'cx', model: 'gpt-5', usage: usage() });
+  const hang = deferred();
+  /** @type {any} */
+  const request = async (/** @type {any} */ p) => {
+    if (p.name === 'quick') return { status: 200, body: Buffer.from(JSON.stringify(peerHistory.insights('30d'))) };
+    return hang.promise;
+  };
+  const cache = new FleetCache({ graceMs: 0 });
+  const peers = [{ name: 'quick', url: 'http://h:1', apiKey: 'k' }, { name: 'slow', url: 'http://h:2', apiKey: 'k' }];
+  const m = await fleetInsights({ local: desk.insights('30d'), selfName: 'desk', peers, request, cache });
+  assert.deepEqual(m.instances.map(i => [i.name, i.state]), [['desk', 'ok'], ['quick', 'ok'], ['slow', 'pending']]);
+  assert.equal(m.totals.requests, 1, 'the peer that answered is counted, the one still out is not');
+  hang.resolve({ status: 404, body: Buffer.from('{}') });
 });
