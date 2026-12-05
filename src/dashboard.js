@@ -4252,6 +4252,7 @@ const PAGE = `<!doctype html>
     --text: #eceef0; --dim: #b4bac1; --faint: #959ca4; --accent: #4ea3e0; --accent-bg: rgba(78,163,224,.14);
     --ok: #1fae78; --warn: #e0a42a; --bad: #ef5a4e; --fill: #c4c9cf;
     --scrim: rgba(0,0,0,.55);
+    --topbar-h: 56px;
     --sans: "Archivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     --claude: #e0896a; --codex: #2bb88f; --grok: #6cb6c9; --backend: #a58bf0;
@@ -4826,15 +4827,18 @@ const PAGE = `<!doctype html>
   @media (prefers-reduced-motion: reduce) { .insbone { animation: none; } }
   /* Phone and tablet portrait: the sidebar becomes a drawer behind a top bar. */
   @media (max-width: 959px) {
-    .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+    /* A block, not a grid: a grid item's sticky range is its own row, and the top bar has to stick for the whole page. */
+    .shell { display: block; }
     .side { display: none; }
     .shell.menu .side { display: flex; position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); height: 100%; z-index: 20; box-shadow: 0 8px 32px rgba(0,0,0,.25); }
     .shell.menu #scrim { display: block; position: fixed; inset: 0; background: var(--scrim); z-index: 19; }
     .shell.menu .closemenu { display: inline-flex; margin-left: auto; padding: 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; }
     .closemenu svg, #menuBtn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-    .topbar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--side); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+    .topbar { display: flex; align-items: center; gap: 12px; height: var(--topbar-h); padding: 0 16px; background: var(--side); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
     #menuBtn { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 6px; background: var(--panel); color: var(--text); font-weight: 600; cursor: pointer; }
     #menuBtn .mic { position: relative; display: inline-flex; }
+    /* Sticky things on a page stop under the top bar, not behind it. */
+    .insbar { top: var(--topbar-h); }
     #menuDot { position: absolute; top: -3px; right: -4px; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 0 2px var(--panel); }
   }
   @media (max-width: 760px) {
