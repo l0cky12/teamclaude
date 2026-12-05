@@ -195,6 +195,37 @@ test('status carries fleetForecast: null on an empty series, the forecast once t
   assert.ok(lower && lower.allOutAt < f.allOutAt);
 });
 
+test('status carries fleetForecastState: the reason, and how many accounts the forecast covers', () => {
+  const now = Date.now();
+  const m = new AccountManager([oauth('account-a', { id: 'id-a' }), oauth('account-b', { id: 'id-b' })]);
+  // Neither account has been read yet: the forecast is still learning.
+  assert.deepEqual(m.getStatus().fleetForecastState, { reason: 'learning', covered: 0, eligible: 2 });
+  assert.deepEqual(new AccountManager([]).getStatus().fleetForecastState, { reason: 'none', covered: 0, eligible: 0 });
+  // Only account-a has history: the forecast covers one of the two.
+  const rows = [];
+  for (let t = now - 72 * HOUR, u = 0.5 - 0.72; t <= now; t += SAMPLE_INTERVAL_MS, u += 0.0025) rows.push([t, u, now + 96 * HOUR, null, null]);
+  m.quotaSeries = QuotaSeries.fromJSON({ version: 1, accounts: { 'id-a': rows } });
+  Object.assign(m.accounts[0].quota, { unified7d: 0.5, unified7dReset: now + 96 * HOUR, unified7dSeenAt: now });
+  assert.deepEqual(m.fleetForecastState(now), { reason: 'forecast', covered: 1, eligible: 2 });
+});
+
+test('a signed-out account is not counted as capacity in the fleet forecast', () => {
+  const now = Date.now();
+  const m = new AccountManager([oauth('account-a', { id: 'id-a' }), oauth('account-b', { id: 'id-b' })]);
+  // Both accounts at 50% and climbing 1% an hour, weekly reset 4 days out.
+  const rows = [];
+  for (let t = now - 72 * HOUR, u = 0.5 - 0.72; t <= now; t += SAMPLE_INTERVAL_MS, u += 0.0025) rows.push([t, u, now + 96 * HOUR, null, null]);
+  m.quotaSeries = QuotaSeries.fromJSON({ version: 1, accounts: { 'id-a': rows, 'id-b': rows } });
+  for (const a of m.accounts) Object.assign(a.quota, { unified7d: 0.5, unified7dReset: now + 96 * HOUR, unified7dSeenAt: now });
+  const both = m.fleetForecastStatus(now);
+  assert.ok(both);
+  m.accounts[1].status = 'error';
+  // A minute later, past the cache.
+  const one = m.fleetForecastStatus(now + MIN);
+  assert.ok(one && one.allOutAt < both.allOutAt, 'one account runs out sooner than two');
+  assert.deepEqual(m.fleetForecastState(now + MIN), { reason: 'forecast', covered: 1, eligible: 1 });
+});
+
 test('an account id of __proto__ is stored, saved and read back like any other', () => {
   const s = new QuotaSeries();
   s.record('__proto__', reading, NOW);
