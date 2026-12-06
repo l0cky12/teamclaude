@@ -60,6 +60,12 @@ export const STEP_MS = 5 * MINUTE_MS;
  *   An account's current readings; null where it has none.
  * @typedef {{ weekly: number, fiveHour: number }} BucketThresholds
  * @typedef {{ allOutAt: number, firstBackAt: number|null, boundBy: 'weekly'|'5h', ratePerDay: number }} FleetForecast
+ * @typedef {'forecast'|'none'|'learning'|'thin'|'clear'} FleetForecastReason
+ *   Why the forecast says what it says: `forecast` when it has an answer;
+ *   otherwise `none` (no accounts to forecast), `learning` (the samples span
+ *   less than MIN_HISTORY_MS), `thin` (a rate window is covered too thinly to
+ *   trust, see measureRates) or `clear` (nothing runs out within
+ *   FORECAST_HORIZON_MS).
  */
 
 /**
@@ -234,17 +240,36 @@ function startState(u, reset, period, now) {
  * }} input
  * @returns {FleetForecast|null}
  */
-export function forecastFleet({ series, accounts, thresholds, now }) {
-  if (!Number.isFinite(now) || !accounts.length) return null;
+export function forecastFleet(input) {
+  return forecastFleetWithReason(input).forecast;
+}
+
+/**
+ * forecastFleet with the reason behind its answer, so a reader can tell a
+ * forecast still learning from one that sees nothing running out.
+ * @param {{
+ *   series: Record<string, QuotaSample[]>,
+ *   accounts: FleetAccount[],
+ *   thresholds: Record<string, BucketThresholds>,
+ *   now: number,
+ * }} input
+ * @returns {{ forecast: FleetForecast|null, reason: FleetForecastReason }}
+ */
+export function forecastFleetWithReason({ series, accounts, thresholds, now }) {
+  /** @param {FleetForecastReason} reason */
+  const none = reason => ({ forecast: null, reason });
+  /** @param {FleetForecast} forecast */
+  const found = forecast => ({ forecast, reason: /** @type {FleetForecastReason} */ ('forecast') });
+  if (!Number.isFinite(now) || !accounts.length) return none('none');
   let earliest = Infinity;
   for (const samples of Object.values(series)) {
     for (const s of samples) if (s.t <= now && s.t < earliest) earliest = s.t;
   }
   const span = now - earliest;
-  if (!(span >= MIN_HISTORY_MS)) return null;
+  if (!(span >= MIN_HISTORY_MS)) return none('learning');
 
   const rates = measureRates(series, now);
-  if (!rates) return null;
+  if (!rates) return none('thin');
   const { weeklyPerMs, shape, fiveHourPerMs } = rates;
 
   const fleet = accounts.map(a => {
@@ -291,17 +316,17 @@ export function forecastFleet({ series, accounts, thresholds, now }) {
     }
     const open = fleet.filter(usable);
     if (allOutAt != null) {
-      if (open.length) return { allOutAt, firstBackAt: t, boundBy, ratePerDay: weeklyPerMs * DAY_MS };
+      if (open.length) return found({ allOutAt, firstBackAt: t, boundBy, ratePerDay: weeklyPerMs * DAY_MS });
       continue;
     }
     if (!open.length) {
-      if (t - now > FORECAST_HORIZON_MS) return null;
+      if (t - now > FORECAST_HORIZON_MS) return none('clear');
       allOutAt = t;
       const weeklyBlocked = fleet.filter(acc => acc.w >= acc.th.weekly).length;
       boundBy = weeklyBlocked * 2 >= fleet.length ? 'weekly' : '5h';
       continue;
     }
-    if (t - now > FORECAST_HORIZON_MS) return null;
+    if (t - now > FORECAST_HORIZON_MS) return none('clear');
     // This step's spend, poured into the fullest open account first and
     // spilling to the next when it reaches a threshold mid-step.
     let wLeft = weeklyPerMs * shape[new Date(t).getUTCHours()] * STEP_MS;
@@ -326,5 +351,5 @@ export function forecastFleet({ series, accounts, thresholds, now }) {
       fLeft -= fLeft * share;
     }
   }
-  return allOutAt == null ? null : { allOutAt, firstBackAt: null, boundBy, ratePerDay: weeklyPerMs * DAY_MS };
+  return allOutAt == null ? none('clear') : found({ allOutAt, firstBackAt: null, boundBy, ratePerDay: weeklyPerMs * DAY_MS });
 }

@@ -14,7 +14,7 @@ import { decideBand, pressureOf, pressureRank, assertNever, WEEKLY_WINDOW_SECOND
 import { BurnRateLearner, ConcurrencyLearner, fiveHourHeadroomFraction, scoreCandidate } from './adaptive-distribution.js';
 import { OutsideSpendTracker, OUTSIDE_SPEND_STATES, OUTSIDE_SPEND_SETTLE_MS, outsideSpendKey } from './outside-spend.js';
 import { forecastWindow } from './forecast.js';
-import { forecastFleet } from './fleet-forecast.js';
+import { forecastFleetWithReason } from './fleet-forecast.js';
 import { QuotaSeries } from './quota-series.js';
 import { safeLine } from './safe-text.js';
 import { parseEndsAt } from './ends-at.js';
@@ -941,7 +941,7 @@ export class AccountManager {
     // samples into it and reads it, the file I/O lives with the caller.
     /** @type {QuotaSeries} */
     this.quotaSeries = new QuotaSeries();
-    /** @type {{ series: QuotaSeries, key: string, value: import('./fleet-forecast.js').FleetForecast|null }|null} */
+    /** @type {{ series: QuotaSeries, key: string, value: import('./fleet-forecast.js').FleetForecast|null, state: { reason: import('./fleet-forecast.js').FleetForecastReason, covered: number, eligible: number } }|null} */
     this._fleetForecastCache = null;
     // The last adaptiveStats() a status read computed, and when. Time is the
     // only thing that invalidates it (see _adaptiveStatsCached).
@@ -7971,6 +7971,9 @@ export class AccountManager {
       // When the whole fleet is out at once, and when the first account is
       // back (#550). Null until there are 48 hours of samples.
       fleetForecast: this.fleetForecastStatus(),
+      // Why the forecast above is what it is, and how much of the pool it
+      // covers, so a null reads as "still learning" or "nothing runs out".
+      fleetForecastState: this.fleetForecastState(),
       accounts: this.accounts.map(a => ({
         name: a.name,
         type: a.type,
@@ -8158,22 +8161,49 @@ export class AccountManager {
    * `fleetForecast` for status (#550): when every account is out at once and
    * when the first one is back, from the stored series. Null until the series
    * spans 48 hours, and when nothing runs out within the forecast horizon.
-   * Cached for a minute per series revision: status is polled every few
-   * seconds, and the answer moves in five-minute steps.
+   * Signed-out accounts are left out. fleetForecastState says which.
    * @param {number} [now]
    */
   fleetForecastStatus(now = Date.now()) {
+    return this._fleetForecastComputed(now).value;
+  }
+
+  /**
+   * `fleetForecastState` for status: why the fleet forecast says what it says
+   * (see FleetForecastReason) and how many accounts it covers. `eligible`
+   * counts the signed-in Anthropic subscription accounts in rotation;
+   * `covered` those of them with stored samples, which are the ones the
+   * simulation runs on. A reader qualifies the forecast when covered falls
+   * short of eligible.
+   * @param {number} [now]
+   * @returns {{ reason: import('./fleet-forecast.js').FleetForecastReason, covered: number, eligible: number }}
+   */
+  fleetForecastState(now = Date.now()) {
+    return this._fleetForecastComputed(now).state;
+  }
+
+  /**
+   * The forecast and its state, computed together and cached for a minute
+   * per series revision: status is polled every few seconds, and the answer
+   * moves in five-minute steps.
+   * @param {number} now
+   */
+  _fleetForecastComputed(now) {
     // The series object is part of the key: the server swaps in the one it
     // loaded from disk, whose revision can equal the empty one's.
     const series = this.quotaSeries;
     const key = `${series.revision}:${Math.floor(now / 60_000)}`;
-    if (this._fleetForecastCache?.series === series && this._fleetForecastCache.key === key) return this._fleetForecastCache.value;
-    const accounts = this._fleetForecastAccounts().filter(a => this.quotaSeries.samples(a.id).length);
+    if (this._fleetForecastCache?.series === series && this._fleetForecastCache.key === key) return this._fleetForecastCache;
+    // A signed-out account serves nothing until it is signed in again, so it
+    // is not capacity; counting it would push the forecast later than the
+    // pool can really go. Its stored samples still count towards the rates.
+    const eligible = this._fleetForecastAccounts().filter(a => a.status !== 'error');
+    const accounts = eligible.filter(a => this.quotaSeries.samples(a.id).length);
     // No prototype: the keys are entry ids, and `__proto__` is a valid one.
     /** @type {Record<string, import('./fleet-forecast.js').BucketThresholds>} */
     const thresholds = Object.create(null);
     for (const a of accounts) thresholds[a.id] = { weekly: this.thresholdFor('unified7d', a), fiveHour: this.thresholdFor('unified5h', a) };
-    const value = forecastFleet({
+    const { forecast: value, reason } = forecastFleetWithReason({
       series: this.quotaSeries.all(),
       accounts: accounts.map(a => ({
         id: a.id, weekly: a.quota?.unified7d, weeklyResetAt: a.quota?.unified7dReset, fiveHour: a.quota?.unified5h, fiveHourResetAt: a.quota?.unified5hReset,
@@ -8181,8 +8211,11 @@ export class AccountManager {
       thresholds,
       now,
     });
-    this._fleetForecastCache = { series, key, value };
-    return value;
+    // Accounts that wait for their first reading are a forecast still
+    // learning; 'none' is left for a pool with nothing to forecast.
+    const state = { reason: reason === 'none' && eligible.length ? /** @type {const} */ ('learning') : reason, covered: accounts.length, eligible: eligible.length };
+    this._fleetForecastCache = { series, key, value, state };
+    return this._fleetForecastCache;
   }
 
   /** Return per-account quota and fleet aggregates for status clients. */

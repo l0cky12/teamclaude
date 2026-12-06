@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { forecastFleet, measureRates, STEP_MS, MIN_HISTORY_MS, WEEKLY_PERIOD_MS, FIVE_HOUR_PERIOD_MS } from '../src/fleet-forecast.js';
+import { forecastFleet, forecastFleetWithReason, measureRates, STEP_MS, MIN_HISTORY_MS, WEEKLY_PERIOD_MS, FIVE_HOUR_PERIOD_MS } from '../src/fleet-forecast.js';
 import { FORECAST_HORIZON_MS } from '../src/forecast.js';
 import { fleetForecastText, renderStatus } from '../src/status-renderer.js';
 import { renderDashboardHtml } from '../src/dashboard.js';
@@ -69,6 +69,32 @@ test('null when nothing runs out within the horizon', () => {
   // A slow rate: every weekly window resets long before it fills.
   const slow = { 'account-a': history({ hours: 72, weeklyPerHour: flat(0.001) }) };
   assert.equal(forecastFleet({ series: slow, accounts: [{ id: 'account-a', weekly: 0.1, weeklyResetAt: NOW + 5 * DAY }], thresholds: { 'account-a': TH }, now: NOW }), null);
+});
+
+// ── the reason behind the answer ──────────────────────────────────────────
+
+test('forecastFleetWithReason names why there is no forecast', () => {
+  const accounts = [{ id: 'account-a', weekly: 0.5, weeklyResetAt: NOW + 5 * DAY }];
+  const thresholds = { 'account-a': TH };
+  const reasonFor = (series, accts = accounts) => forecastFleetWithReason({ series, accounts: accts, thresholds, now: NOW }).reason;
+
+  assert.equal(reasonFor({ 'account-a': history({ hours: 72, weeklyPerHour: flat(0.05) }) }, []), 'none');
+  assert.equal(reasonFor({ 'account-a': history({ hours: 47, weeklyPerHour: flat(0.05) }) }), 'learning');
+  assert.equal(reasonFor({}), 'learning', 'no samples at all is still learning');
+  // 72 hours of history, but none in the last 6 hours: the 5-hour rate
+  // window is uncovered, so the rates cannot be trusted.
+  const stale = history({ hours: 72, weeklyPerHour: flat(0.05) }).filter(s => s.t <= NOW - 7 * HOUR);
+  assert.equal(reasonFor({ 'account-a': stale }), 'thin');
+  assert.equal(reasonFor({ 'account-a': history({ hours: 72 }) }), 'clear');
+});
+
+test('forecastFleetWithReason gives the same forecast as forecastFleet', () => {
+  const series = { 'account-a': history({ hours: 72, weeklyPerHour: flat(0.01) }) };
+  const input = { series, accounts: [{ id: 'account-a', weekly: 0.5, weeklyResetAt: NOW + 4 * DAY }], thresholds: { 'account-a': TH }, now: NOW };
+  const { forecast, reason } = forecastFleetWithReason(input);
+  assert.equal(reason, 'forecast');
+  assert.ok(forecast);
+  assert.deepEqual(forecast, forecastFleet(input));
 });
 
 // ── the weekly bucket ─────────────────────────────────────────────────────
