@@ -502,9 +502,20 @@ curl -X POST http://localhost:3456/teamclaude/undrain -H "x-api-key: $KEY"
 
 ## Status dashboard (browser)
 
-`GET /teamclaude/dashboard` serves a self-contained HTML page rendering the same data as `teamclaude status`, refreshed every few seconds. A sidebar groups its pages: **Overview** (Overview, Quota, Sessions, Clients, Insights), **Accounts** (Accounts, OpenRouter), **Observe** (Logs, Problems) and **Control** (Routing, Settings). Each page has an icon beside its name. On a narrow window the sidebar becomes a row of buttons above the page. The open page is kept in the address's `#fragment`, so a reload or a bookmark comes back to it. An address with no fragment opens the Overview page. The dashboard uses the TeamRouter name and a mark of three red bars on a dark red tile in its sidebar and browser tab. The icon is embedded in the page and needs no asset request. Both `/teamclaude/dashboard` and `/teamrouter/dashboard` work.
+`GET /teamclaude/dashboard` serves a self-contained HTML page rendering the same data as `teamclaude status`, refreshed every few seconds. The sidebar has six pages, each with an icon and a line saying what it holds, and each shows its parts as tabs under its title:
 
-`teamclaude dashboard` opens this page in the system browser against a running server (it starts none; use `teamclaude server` or `teamclaude service install` for that). The page is dark, whatever the system prefers. The **Theme** button at the foot of the sidebar switches between dark and light, and the browser's localStorage keeps the choice.
+| Sidebar page | Tabs |
+|---|---|
+| **Home** | the [Overview](#overview) |
+| **Accounts** | **Limits** (the quota ledger), **Sign-ins** (the [Accounts](#accounts) cards) |
+| **Activity** | **Sessions**, **Clients** |
+| **Spend** | **Insights**, **OpenRouter** |
+| **Logs** | **Events** (the [Logs](#logs) list), **Problems** |
+| **Settings** | **Setup** (the Settings cards), **Routing** |
+
+A sidebar page goes back to the tab last open in it. A red count on a tab (Problems) also shows on its sidebar page; a plain count (accounts, active sessions) stays on the tab. Below 960 px wide the sidebar becomes a drawer: a top bar names the page, and its menu button opens the drawer, with a red dot while anything needs attention. The open tab is kept in the address's `#fragment` under its old page name (`#quota`, `#sessions`, `#problems`), so a reload or a bookmark from before comes back to it; `#home`, `#activity` and `#spend` open those sidebar pages. An address with no fragment opens Home. The page is set in Archivo, embedded in the page like the icon, so it loads no font from anywhere. The dashboard uses the TeamRouter name and a mark of three red bars on a dark red tile in its sidebar and browser tab. The icon is embedded in the page and needs no asset request. Both `/teamclaude/dashboard` and `/teamrouter/dashboard` work.
+
+`teamclaude dashboard` opens this page in the system browser against a running server (it starts none; use `teamclaude server` or `teamclaude service install` for that). The page follows the system's light or dark setting, and changes with it. The **Theme** button at the foot of the sidebar switches to the other one, and the browser's localStorage keeps that choice. It reads, for example, `Theme: light (system)` while it follows the system. A choice that matches the system is not kept, so pressing the button twice goes back to following it.
 
 ### Overview
 

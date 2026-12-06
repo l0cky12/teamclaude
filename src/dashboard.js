@@ -20,6 +20,7 @@ import { USAGE_WINDOWS } from './client-usage.js';
 import { EVENT_LOG_CAPACITY } from './event-log.js';
 import { CREDIT_EXPIRY_WINDOW_MS } from './codex-reset-credits.js';
 import { logoDataUrl, logoMarkup } from './logo.js';
+import { ARCHIVO_WOFF2_BASE64 } from './dashboard-font.js';
 import { resolveSwitchThreshold, resolveFleetThreshold, resolveMaxUsage } from './model.js';
 
 export function renderDashboardHtml() {
@@ -54,7 +55,8 @@ export function inlineScripts(html) {
  * governed by CSP at all. `img-src data:` admits embedded images for the tab icon,
  * which is the logo inlined as a `data:` URL in `<head>`: a `data:` image can
  * carry no script and reach no network, and nothing from `'self'` or any
- * other origin is allowed. `frame-ancestors 'none'` keeps the page out of
+ * other origin is allowed. `font-src data:` admits the embedded Archivo
+ * typeface (dashboard-font.js) on the same terms. `frame-ancestors 'none'` keeps the page out of
  * another site's iframe, where a click on "switch" could be overlaid.
  */
 export function dashboardCsp(html = PAGE) {
@@ -69,6 +71,7 @@ export function dashboardCsp(html = PAGE) {
     `script-src ${hashes}`,
     "style-src 'unsafe-inline'",
     "img-src data:",
+    "font-src data:",
     "connect-src 'self'",
     "base-uri 'none'",
     "form-action 'none'",
@@ -4242,12 +4245,15 @@ const PAGE = `<!doctype html>
 <title>TeamRouter</title>
 <link rel="icon" type="image/svg+xml" href="${logoDataUrl()}">
 <style>
+  @font-face { font-family: "Archivo"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("data:font/woff2;base64,${ARCHIVO_WOFF2_BASE64}") format("woff2"); }
   :root {
     color-scheme: dark;
-    --bg: #141312; --side: #181716; --panel: #1c1b19; --panel2: #24221f; --line: #2d2b28; --line2: #3a3733; --track: #2a2825;
-    --text: #eeebe6; --dim: #a29d95; --faint: #88827b; --accent: #53b1fd; --accent-bg: rgba(83,177,253,.12);
-    --ok: #1fae78; --warn: #e0a42a; --bad: #e5534b; --fill: #cfc8bd;
-    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --bg: #121417; --side: #0d0f11; --panel: #191c20; --panel2: #20242a; --line: #2a2f35; --line2: #444b54; --track: #262a30;
+    --text: #eceef0; --dim: #b4bac1; --faint: #959ca4; --accent: #4ea3e0; --accent-bg: rgba(78,163,224,.14);
+    --ok: #1fae78; --warn: #e0a42a; --bad: #ef5a4e; --fill: #c4c9cf;
+    --scrim: rgba(0,0,0,.55);
+    --topbar-h: 56px;
+    --sans: "Archivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     --claude: #e0896a; --codex: #2bb88f; --grok: #6cb6c9; --backend: #a58bf0;
     /* Insights charts. Separate from the provider colours above, which are
@@ -4257,44 +4263,50 @@ const PAGE = `<!doctype html>
     --ip-claude: #d95926; --ip-codex: #199e70; --ip-grok: #2c8fa8; --ip-backend: #9085e9;
     --ik-cacheRead: #3987e5; --ik-cacheWrite: #c98500; --ik-input: #d55181; --ik-output: #008300;
     --is1: #3987e5; --is2: #d95926; --is3: #199e70; --is4: #c98500; --is5: #d55181; --is6: #008300; --is7: #9085e9; --is8: #e66767;
-    --igrid: #282623; --iaxis: #3a3733;
+    --igrid: #22262b; --iaxis: #3a4048;
   }
   :root[data-theme="light"] {
     color-scheme: light;
-    --bg: #f6f5f2; --side: #efede9; --panel: #ffffff; --panel2: #f3f1ed; --line: #e2dfd9; --line2: #d3cfc8; --track: #ebe8e3;
-    --text: #1b1a18; --dim: #5f5a53; --faint: #6e6962; --accent: #0a62c9; --accent-bg: rgba(10,98,201,.10);
-    --ok: #0f7a52; --warn: #8a5c00; --bad: #b8302a; --fill: #5f5a53;
+    --bg: #f3f4f1; --side: #e7e9e6; --panel: #ffffff; --panel2: #eef0ec; --line: #d9dcd6; --line2: #b9beb6; --track: #e4e7e2;
+    --text: #14171a; --dim: #454b52; --faint: #5f656d; --accent: #155f96; --accent-bg: rgba(43,134,201,.12);
+    --ok: #0f7a52; --warn: #8a5c00; --bad: #b8302a; --fill: #5f656d;
+    --scrim: rgba(10,12,14,.4);
     --claude: #b8572f; --codex: #0b7d5f; --grok: #1f6f86; --backend: #7a52cc;
     --ip-claude: #eb6834; --ip-codex: #1baf7a; --ip-grok: #3aa3bd; --ip-backend: #6250d6;
     --ik-cacheRead: #2a78d6; --ik-cacheWrite: #eda100; --ik-input: #e87ba4; --ik-output: #008300;
     --is1: #2a78d6; --is2: #eb6834; --is3: #1baf7a; --is4: #eda100; --is5: #e87ba4; --is6: #008300; --is7: #6250d6; --is8: #e34948;
-    --igrid: #efede9; --iaxis: #cdc9c2;
+    --igrid: #eceee9; --iaxis: #c9cdc6;
   }
   * { box-sizing: border-box; margin: 0; }
   body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
   button { font: inherit; }
-  .shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh; }
-  .side { background: var(--side); border-right: 1px solid var(--line); padding: 16px 12px; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
-  .brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 650; font-size: 15px; letter-spacing: -.01em; padding: 2px 8px 14px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
-  .brand svg { width: 26px; height: 26px; flex: none; }
-  #nav { display: flex; flex-direction: column; gap: 2px; }
-  .navsec { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); padding: 14px 10px 6px; }
-  .navbtn { display: flex; align-items: center; gap: 10px; width: 100%; font-size: 13.5px; font-weight: 500; text-align: left; padding: 7px 10px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--text); cursor: pointer; }
-  .navbtn svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--dim); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-  .navbtn:hover { background: var(--panel); }
-  .navbtn.sel { background: var(--panel2); border-color: var(--line2); }
-  .navbtn.sel svg { stroke: var(--text); }
-  .navbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .navbtn .count { margin-left: auto; }
-  .navbtn.sel .count:not(.bad) { background: var(--side); }
+  .shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
+  .side { background: var(--side); border-right: 1px solid var(--line); padding: 20px 16px; display: flex; flex-direction: column; gap: 20px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; font-size: 16px; letter-spacing: -.01em; }
+  .brand svg { width: 28px; height: 28px; flex: none; }
+  #nav { display: grid; gap: 2px; }
+  /* A page is a group of the old pages, so each entry says what it holds. */
+  .navbtn { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; width: 100%; font-size: 14px; font-weight: 500; text-align: left; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--dim); cursor: pointer; }
+  .navbtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .navhint { grid-column: 2 / 4; font-size: 12px; font-weight: 400; color: var(--faint); }
+  .navbtn:hover { background: color-mix(in srgb, var(--panel) 60%, transparent); color: var(--text); }
+  .navbtn.sel { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line); }
+  .navbtn:focus-visible, .ptab:focus-visible, .themebtn:focus-visible, #menuBtn:focus-visible, .closemenu:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .count { font: 600 11px/16px var(--mono); min-width: 20px; padding: 0 6px; border: 1px solid var(--line2); border-radius: 999px; background: var(--panel2); color: var(--dim); text-align: center; font-variant-numeric: tabular-nums; }
   .count.bad { background: var(--bad); border-color: var(--bad); color: #fff; }
-  #instances { display: flex; flex-direction: column; gap: 4px; padding: 0 10px 6px; }
-  #instances label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); }
+  /* The tabs under a page's title: the old pages that page holds. */
+  .ptabs { display: flex; gap: 4px; margin: 0 0 20px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+  .ptab { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; padding: 8px 12px 10px; border: 0; border-radius: 0; background: none; color: var(--dim); cursor: pointer; white-space: nowrap; }
+  .ptab:hover { color: var(--text); }
+  .ptab.sel { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--text); }
+  .themebtn { align-self: flex-start; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 6px; background: transparent; color: var(--text); font-size: 13px; cursor: pointer; }
+  .themebtn:hover { background: var(--panel); }
+  .topbar, #scrim, .closemenu { display: none; }
+  #instances { display: flex; flex-direction: column; gap: 4px; }
+  #instances label { font-size: 12px; color: var(--faint); }
   #instances select { width: 100%; font-size: 13px; }
   #instanceNote { font-size: 12px; margin: 8px 0; color: var(--dim); }
-  .sidefoot { margin-top: auto; padding: 14px 10px 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--dim); }
-  .sidefoot button { text-align: left; }
+  .sidefoot { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; font-size: 12px; color: var(--faint); }
   .content { padding: 22px 28px 40px; min-width: 0; }
   .wrap { max-width: 1260px; margin: 0 auto; }
   .top { margin-bottom: 14px; }
@@ -4813,14 +4825,21 @@ const PAGE = `<!doctype html>
   .insmain.insskel .insbone { min-height: 440px; }
   @keyframes insPulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
   @media (prefers-reduced-motion: reduce) { .insbone { animation: none; } }
-  @media (max-width: 900px) {
-    .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-    .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 12px; }
-    .brand { border-bottom: 0; padding-bottom: 8px; }
-    #nav { flex-direction: row; flex-wrap: wrap; gap: 4px; }
-    .navbtn { width: auto; padding: 6px 10px; }
-    .navsec { display: none; }
-    .sidefoot { flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 8px; padding-top: 8px; }
+  /* Phone and tablet portrait: the sidebar becomes a drawer behind a top bar. */
+  @media (max-width: 959px) {
+    /* A block, not a grid: a grid item's sticky range is its own row, and the top bar has to stick for the whole page. */
+    .shell { display: block; }
+    .side { display: none; }
+    .shell.menu .side { display: flex; position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); height: 100%; z-index: 20; box-shadow: 0 8px 32px rgba(0,0,0,.25); }
+    .shell.menu #scrim { display: block; position: fixed; inset: 0; background: var(--scrim); z-index: 19; }
+    .shell.menu .closemenu { display: inline-flex; margin-left: auto; padding: 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; }
+    .closemenu svg, #menuBtn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+    .topbar { display: flex; align-items: center; gap: 12px; height: var(--topbar-h); padding: 0 16px; background: var(--side); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+    #menuBtn { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 6px; background: var(--panel); color: var(--text); font-weight: 600; cursor: pointer; }
+    #menuBtn .mic { position: relative; display: inline-flex; }
+    /* Sticky things on a page stop under the top bar, not behind it. */
+    .insbar { top: var(--topbar-h); }
+    #menuDot { position: absolute; top: -3px; right: -4px; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 0 2px var(--panel); }
   }
   @media (max-width: 760px) {
     .content { padding: 16px; }
@@ -5053,10 +5072,10 @@ const PAGE = `<!doctype html>
 </style>
 <script>
 (function () {
-  try {
-    var t = localStorage.getItem('teamclaude-dashboard-theme');
-    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
-  } catch (e) {}
+  var t = null;
+  try { t = localStorage.getItem('teamclaude-dashboard-theme'); } catch (e) {}
+  if (t !== 'light' && t !== 'dark') t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', t);
 })();
 </script>
 </head>
@@ -5077,24 +5096,29 @@ const PAGE = `<!doctype html>
   <br><button id="go">Connect</button>
 </div>
 <div id="app" class="shell" style="display:none">
-  <aside class="side">
-    <div class="brand">${logoMarkup()}TeamRouter</div>
+  <aside class="side" id="side" aria-label="Pages">
+    <div class="brand">${logoMarkup()}TeamRouter<button id="closeMenu" class="closemenu" type="button" aria-label="Close menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div id="instances" style="display:none">
       <label for="instance">Instance</label>
       <select id="instance"></select>
     </div>
     <nav id="nav"></nav>
     <div class="sidefoot">
-      <button id="theme" class="more" type="button" title="Switch between dark and light"></button>
+      <button id="theme" class="themebtn" type="button" title="Switch between dark and light"></button>
       <span id="foot"></span>
     </div>
   </aside>
-  <main class="content">
+  <header class="topbar" id="topbar">
+    <button id="menuBtn" type="button" aria-expanded="false" aria-controls="side"><span class="mic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><i id="menuDot" aria-hidden="true" style="display:none"></i></span><span class="sr">Menu, </span><span id="menuLabel">Home</span></button>
+  </header>
+  <div id="scrim"></div>
+  <main class="content" id="main">
   <div class="wrap">
     <div class="top" id="pageTop">
-      <h1 id="pageTitle">Overview</h1>
+      <h1 id="pageTitle">Home</h1>
       <p class="sub" id="summary"></p>
     </div>
+    <div id="pageTabs" class="ptabs" style="display:none"></div>
     <div id="err"></div>
     <div id="problems" class="plist"></div>
     <div id="note"></div>
@@ -5391,18 +5415,31 @@ const PAGE = `<!doctype html>
   // The sidebar, in the order an operator reaches for things. Every page is
   // rendered on each poll and only shown or hidden, so switching pages never
   // waits on the network and a page left open keeps up with the fleet.
+  // The old pages keep their keys, so a bookmark or a link to #quota still
+  // opens what it did; each now sits as a tab inside one of six sidebar groups.
   var PAGES = [
-    { key: 'overview', label: 'Overview', section: 'Overview', icon: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z' },
-    { key: 'quota', label: 'Quota', section: 'Overview', icon: 'M4 18a8 8 0 1 1 16 0M12 18l4-5' },
-    { key: 'sessions', label: 'Sessions', section: 'Overview', icon: 'M4 6h16M4 12h16M4 18h10' },
-    { key: 'clients', label: 'Clients', section: 'Overview', icon: 'M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 20a6 6 0 0 1 12 0M16 11a3 3 0 1 0 0-6M18 20a6 6 0 0 0-3-5.2' },
-    { key: 'insights', label: 'Insights', section: 'Overview', icon: 'M4 20V10M10 20V4M16 20v-7M22 20H2' },
-    { key: 'accounts', label: 'Accounts', section: 'Accounts', icon: 'M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z' },
-    { key: 'openrouter', label: 'OpenRouter', section: 'Accounts', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15 9.2C14.4 8.5 13.3 8 12 8c-1.7 0-3 .8-3 2s1.3 1.7 3 2 3 .8 3 2-1.3 2-3 2c-1.3 0-2.4-.5-3-1.2M12 6v2M12 16v2' },
-    { key: 'logs', label: 'Logs', section: 'Observe', icon: 'M6 3h12v18H6zM9 8h6M9 12h6M9 16h4' },
-    { key: 'problems', label: 'Problems', section: 'Observe', icon: 'M12 3l10 18H2zM12 10v4M12 17v.5' },
-    { key: 'routing', label: 'Routing', section: 'Control', icon: 'M6 6a2 2 0 1 0 0-.01M18 18a2 2 0 1 0 0-.01M6 8v4a4 4 0 0 0 4 4h6' },
-    { key: 'settings', label: 'Settings', section: 'Control', icon: 'M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4' },
+    { key: 'overview', label: 'Home' },
+    { key: 'quota', label: 'Limits' },
+    { key: 'accounts', label: 'Sign-ins' },
+    { key: 'sessions', label: 'Sessions' },
+    { key: 'clients', label: 'Clients' },
+    { key: 'insights', label: 'Insights' },
+    { key: 'openrouter', label: 'OpenRouter' },
+    { key: 'logs', label: 'Events' },
+    { key: 'problems', label: 'Problems' },
+    { key: 'settings', label: 'Setup' },
+    { key: 'routing', label: 'Routing' },
+  ];
+  // A group's key is also a fragment (#activity), for the groups whose key is
+  // not already an old page's; #accounts, #logs and #settings keep meaning
+  // the page of that name.
+  var GROUPS = [
+    { key: 'home', label: 'Home', pages: ['overview'], icon: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z' },
+    { key: 'accounts', label: 'Accounts', hint: 'Limits and sign-ins', pages: ['quota', 'accounts'], icon: 'M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z' },
+    { key: 'activity', label: 'Activity', hint: 'Sessions and clients', pages: ['sessions', 'clients'], icon: 'M4 6h16M4 12h16M4 18h10' },
+    { key: 'spend', label: 'Spend', hint: 'Usage and OpenRouter', pages: ['insights', 'openrouter'], icon: 'M4 20V10M10 20V4M16 20v-7M22 20H2' },
+    { key: 'logs', label: 'Logs', hint: 'Events and problems', pages: ['logs', 'problems'], icon: 'M6 3h12v18H6zM9 8h6M9 12h6M9 16h4' },
+    { key: 'settings', label: 'Settings', hint: 'Setup and routing', pages: ['settings', 'routing'], icon: 'M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4' },
   ];
   var currentPage = 'overview';
   // The linked instance this page shows (peers.js), or '' for the machine it
@@ -5424,8 +5461,15 @@ const PAGE = `<!doctype html>
     peer = name;
     if (typeof location !== 'undefined') location.reload();
   }
+  // Sidebar buttons and red counts by group; tabs and their counts by page.
   var navButtons = {};
   var navCounts = {};
+  var tabButtons = {};
+  var tabCounts = {};
+  // The tab last open in each group, so its sidebar button goes back to it.
+  var groupTab = {};
+  // Each page's count, for the group total; only a red count reaches the sidebar.
+  var badCounts = {};
   // Which provider tab the quota page is showing; kept across polls.
   var currentTab = 'all';
   // Open "Show" expanders, by card or row. No prototype: an account named
@@ -7492,11 +7536,21 @@ ${SHARED_HELPERS}
   }
 
   function setCount(page, n, bad) {
-    var c = navCounts[page];
+    var c = tabCounts[page];
     if (!c) return;
     c.textContent = String(n);
     c.className = bad ? 'count bad' : 'count';
     c.style.display = n ? '' : 'none';
+    badCounts[page] = bad ? n : 0;
+    var total = 0;
+    GROUPS.forEach(function (g) {
+      var sum = g.pages.reduce(function (a, k) { return a + (badCounts[k] || 0); }, 0);
+      var gc = navCounts[g.key];
+      gc.textContent = String(sum);
+      gc.style.display = sum ? '' : 'none';
+      total += sum;
+    });
+    document.getElementById('menuDot').style.display = total ? '' : 'none';
   }
 
   function buildLogFilters() {
@@ -10216,39 +10270,105 @@ ${SHARED_HELPERS}
     if (!timer) timer = setInterval(poll, POLL_MS);
   }
 
+  function pageByKey(key) {
+    return PAGES.filter(function (p) { return p.key === key; })[0];
+  }
+  function groupOf(key) {
+    return GROUPS.filter(function (g) { return g.pages.indexOf(key) >= 0; })[0];
+  }
+
   function buildNav() {
     var nav = document.getElementById('nav');
-    var section = null;
-    PAGES.forEach(function (p) {
-      if (p.section !== section) {
-        section = p.section;
-        nav.appendChild(el('div', 'navsec', section));
-      }
-      var b = button('navbtn', p.label, function () { showPage(p.key); });
+    GROUPS.forEach(function (g) {
+      var b = button('navbtn', g.label, function () {
+        var wasOpen = menuOpen();
+        showPage(groupTab[g.key] || g.pages[0]);
+        if (wasOpen) document.getElementById('menuBtn').focus();
+      });
       var icon = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true', focusable: 'false' });
-      svgEl('path', { d: p.icon }, icon);
+      svgEl('path', { d: g.icon }, icon);
       b.prepend(icon);
-      var c = el('span', 'count');
+      var c = el('span', 'count bad');
       c.style.display = 'none';
       b.appendChild(c);
+      if (g.hint) b.appendChild(el('span', 'navhint', g.hint));
       nav.appendChild(b);
-      navButtons[p.key] = b;
-      navCounts[p.key] = c;
+      navButtons[g.key] = b;
+      navCounts[g.key] = c;
+    });
+    var tabs = document.getElementById('pageTabs');
+    PAGES.forEach(function (p) {
+      var t = button('ptab', p.label, function () { showPage(p.key); });
+      var c = el('span', 'count');
+      c.style.display = 'none';
+      t.appendChild(c);
+      tabs.appendChild(t);
+      tabButtons[p.key] = t;
+      tabCounts[p.key] = c;
     });
   }
 
+  // The phone drawer. Open, the page behind it is inert, so Tab stays in the
+  // drawer and a screen reader reads only it.
+  function menuOpen() {
+    return document.getElementById('app').className.indexOf('menu') >= 0;
+  }
+  function setMenu(open) {
+    document.getElementById('app').className = open ? 'shell menu' : 'shell';
+    document.getElementById('menuBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+    document.getElementById('topbar').inert = open;
+    document.getElementById('main').inert = open;
+  }
+  document.getElementById('menuBtn').addEventListener('click', function () {
+    setMenu(true);
+    document.getElementById('closeMenu').focus();
+  });
+  document.getElementById('closeMenu').addEventListener('click', function () {
+    setMenu(false);
+    document.getElementById('menuBtn').focus();
+  });
+  document.getElementById('scrim').addEventListener('click', function () { setMenu(false); });
+  // Widened past the drawer layout while open, the page would stay inert
+  // behind a sidebar that is no longer a drawer.
+  var phoneQuery = typeof matchMedia === 'function' ? matchMedia('(max-width: 959px)') : null;
+  if (phoneQuery && phoneQuery.addEventListener) phoneQuery.addEventListener('change', function () { if (!phoneQuery.matches) setMenu(false); });
+  document.getElementById('app').addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && menuOpen()) {
+      setMenu(false);
+      document.getElementById('menuBtn').focus();
+    }
+  });
+
   // The page is in the URL's fragment, so a reload or a bookmark comes back to
   // it; read and written only where there is a location to read (not in the
-  // test harness that boots this script).
+  // test harness that boots this script). A group's own key opens the tab last
+  // open in it.
   function showPage(key) {
-    var page = PAGES.filter(function (p) { return p.key === key; })[0] || PAGES[0];
+    var page = pageByKey(key);
+    if (!page) {
+      var named = GROUPS.filter(function (g) { return g.key === key; })[0];
+      page = pageByKey(named ? groupTab[named.key] || named.pages[0] : 'overview');
+    }
+    var group = groupOf(page.key);
     currentPage = page.key;
+    groupTab[group.key] = page.key;
     PAGES.forEach(function (p) {
-      document.getElementById('page-' + p.key).style.display = p.key === page.key ? '' : 'none';
-      navButtons[p.key].className = p.key === page.key ? 'navbtn sel' : 'navbtn';
+      var on = p.key === page.key;
+      document.getElementById('page-' + p.key).style.display = on ? '' : 'none';
+      tabButtons[p.key].className = on ? 'ptab sel' : 'ptab';
+      tabButtons[p.key].style.display = group.pages.indexOf(p.key) >= 0 ? '' : 'none';
+      if (on) tabButtons[p.key].setAttribute('aria-current', 'page'); else tabButtons[p.key].removeAttribute('aria-current');
     });
-    document.getElementById('pageTitle').textContent = page.label;
+    GROUPS.forEach(function (g) {
+      var on = g.key === group.key;
+      navButtons[g.key].className = on ? 'navbtn sel' : 'navbtn';
+      if (on) navButtons[g.key].setAttribute('aria-current', 'page'); else navButtons[g.key].removeAttribute('aria-current');
+    });
+    document.getElementById('pageTabs').style.display = group.pages.length > 1 ? '' : 'none';
+    document.getElementById('pageTitle').textContent = group.label;
+    document.getElementById('menuLabel').textContent = group.label;
     document.getElementById('pageTop').style.display = page.key === 'overview' ? 'none' : '';
+    setMenu(false);
     if (typeof location !== 'undefined' && typeof history !== 'undefined' && location.hash !== '#' + page.key) {
       try { history.replaceState(null, '', '#' + page.key); } catch (e) { /* a sandboxed frame: the page still switches */ }
     }
@@ -10287,33 +10407,41 @@ ${SHARED_HELPERS}
     doDashboardLogin(user, pass, document.getElementById('pwSet'));
   });
   document.getElementById('pwOff').addEventListener('click', function () { doDashboardLogin('', '', this); });
+  // The theme follows the system until the button picks one. A pick that
+  // matches the system is not stored, so the page goes back to following it.
+  var darkQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null;
+  function systemTheme() { return darkQuery && darkQuery.matches ? 'dark' : 'light'; }
   function readTheme() {
     try {
-      return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark';
-    } catch (e) { return 'dark'; }
+      var t = localStorage.getItem(THEME_KEY);
+      return t === 'light' || t === 'dark' ? t : null;
+    } catch (e) { return null; }
   }
-  function applyTheme(theme) {
-    document.documentElement.setAttribute('data-theme', theme);
-    // Name the state, not the action: a button reading "Dark" while the page is
-    // light is the ambiguity every theme toggle has, and this one says where it
-    // is rather than where it would go.
-    document.getElementById('theme').textContent = theme === 'light' ? 'Theme: light' : 'Theme: dark';
+  // Name the state, not the action: a button reading "Dark" while the page is
+  // light is the ambiguity every theme toggle has, and this one says where it
+  // is rather than where it would go.
+  function applyTheme() {
+    var t = theme || systemTheme();
+    document.documentElement.setAttribute('data-theme', t);
+    document.getElementById('theme').textContent = 'Theme: ' + t + (theme ? '' : ' (system)');
   }
-  function storeTheme(theme) {
+  function storeTheme() {
     try {
-      localStorage.setItem(THEME_KEY, theme);
+      if (theme) localStorage.setItem(THEME_KEY, theme); else localStorage.removeItem(THEME_KEY);
     } catch (e) { /* storage disabled: the choice lasts for this page only */ }
   }
-  // The current theme lives in a variable rather than being re-read from
-  // storage on each click: with storage blocked, readTheme() would always say
-  // 'dark' and the button would be stuck instead of switching.
+  // Held in a variable rather than re-read from storage on each click: with
+  // storage blocked, readTheme() would always say "follow the system" and the
+  // button would be stuck instead of switching. null follows the system.
   var theme = readTheme();
-  applyTheme(theme);
+  applyTheme();
   document.getElementById('theme').addEventListener('click', function () {
-    theme = theme === 'light' ? 'dark' : 'light';
-    storeTheme(theme);
-    applyTheme(theme);
+    var next = (theme || systemTheme()) === 'light' ? 'dark' : 'light';
+    theme = next === systemTheme() ? null : next;
+    storeTheme();
+    applyTheme();
   });
+  if (darkQuery && darkQuery.addEventListener) darkQuery.addEventListener('change', applyTheme);
 
   document.getElementById('reload').addEventListener('click', function () { doControl('/teamclaude/reload', 'config reload', this); });
   document.getElementById('probe').addEventListener('click', function () { doControl('/teamclaude/probe', 'quota probe', this); });

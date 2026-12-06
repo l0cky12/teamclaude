@@ -358,10 +358,10 @@ test('Show log opens the lines as plain text, under the machine, and Hide log cl
 test('the card reads again when Settings is shown, and stops asking when it is left', async () => {
   const page = await boot({ '/teamclaude/update': OK_SELF('idle') });
   assert.equal(page.pending().length, 1);
-  page.clickLabelled('Overview');
+  page.clickLabelled('Home');
   assert.equal(page.pending().length, 0, 'nothing is asked while another page shows');
   const before = page.calls.filter(c => c.url === '/teamclaude/update').length;
-  page.clickLabelled('Settings');
+  page.clickLabelled('Setup');
   await page.flush();
   assert.equal(page.calls.filter(c => c.url === '/teamclaude/update').length, before + 1, 'read afresh on return');
   assert.equal(page.pending().length, 1);

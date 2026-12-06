@@ -1802,7 +1802,7 @@ test('a machine still being read when the page is left is asked for again on com
   const reading = { ...INSIGHTS, scope: 'all', splitDetail: true, instances: [
     { name: 'desk', self: true, state: 'ok' }, { name: 'laptop', self: false, state: 'pending' }] };
   await page.answer(200, reading);
-  page.click('Quota');
+  page.click('Limits');
   page.runTimers();
   assert.deepEqual(page.requests, [], 'the retry does nothing while another page is open');
   page.click('Insights');
@@ -2861,7 +2861,12 @@ test('GET /teamclaude/dashboard serves HTML without a key; other methods are a l
     assert.ok(html.includes(`href="${logoDataUrl()}"`), 'the icon is the logo module\'s data URL');
     // The sidebar carries the same mark inline beside the name, decorative
     // so a screen reader announces the name once.
-    assert.ok(html.includes(`<div class="brand">${logoMarkup()}TeamRouter</div>`));
+    assert.ok(html.includes(`<div class="brand">${logoMarkup()}TeamRouter<button id="closeMenu"`));
+
+    // Archivo is embedded as a data: font; nothing is fetched for it.
+    assert.match(csp, /(^|; )font-src data:(;|$)/);
+    assert.match(html, /src: url\("data:font\/woff2;base64,[A-Za-z0-9+/=]+"\) format\("woff2"\)/);
+    assert.doesNotMatch(html, /fonts\.googleapis|fonts\.gstatic/);
 
     // The asset route is GET + exact path only — a POST to the same path must
     // NOT hit the dashboard handler. It used to flow on to the forwarder and
@@ -2877,42 +2882,127 @@ test('GET /teamclaude/dashboard serves HTML without a key; other methods are a l
   }
 });
 
-test('the theme is dark unless light was stored, whatever the system prefers', () => {
-  // The page has no rule that reads the system's preference, so a light
-  // desktop with nothing stored still gets the dark palette.
-  assert.doesNotMatch(renderDashboardHtml(), /prefers-color-scheme/);
-  assert.equal(bootPage().rootAttrs.get('data-theme'), 'dark');
-  assert.equal(bootPage().byId('theme').textContent, 'Theme: dark');
+test('the theme follows the system unless light or dark was stored', () => {
+  // The head script reads the system preference before first paint.
+  assert.match(inlineScripts(renderDashboardHtml())[0], /prefers-color-scheme: dark/);
+  // The harness has no matchMedia, which reads as a light system.
+  assert.equal(bootPage().rootAttrs.get('data-theme'), 'light');
+  assert.equal(bootPage().byId('theme').textContent, 'Theme: light (system)');
   assert.equal(bootPage({ storedTheme: 'light' }).rootAttrs.get('data-theme'), 'light');
   assert.equal(bootPage({ storedTheme: 'dark' }).rootAttrs.get('data-theme'), 'dark');
-  // A value from the old three-way switch, or junk, is not a choice of light.
-  assert.equal(bootPage({ storedTheme: 'system' }).rootAttrs.get('data-theme'), 'dark');
-  assert.equal(bootPage({ storedTheme: 'neon' }).rootAttrs.get('data-theme'), 'dark');
+  assert.equal(bootPage({ storedTheme: 'dark' }).byId('theme').textContent, 'Theme: dark');
+  // A value from the old three-way switch, or junk, is no choice: the system decides.
+  assert.equal(bootPage({ storedTheme: 'system' }).byId('theme').textContent, 'Theme: light (system)');
+  assert.equal(bootPage({ storedTheme: 'neon' }).byId('theme').textContent, 'Theme: light (system)');
 });
 
-test('the theme button switches between dark and light and stores each choice', () => {
+test('the theme button switches, and a pick that matches the system goes back to following it', () => {
   const page = bootPage();
   const click = () => page.byId('theme').fire('click');
   const stored = () => page.store.get('teamclaude-dashboard-theme');
 
   click();
-  assert.equal(page.rootAttrs.get('data-theme'), 'light');
-  assert.equal(stored(), 'light');
-  assert.equal(page.byId('theme').textContent, 'Theme: light');
-
-  click();
   assert.equal(page.rootAttrs.get('data-theme'), 'dark');
   assert.equal(stored(), 'dark');
   assert.equal(page.byId('theme').textContent, 'Theme: dark');
+
+  click();
+  assert.equal(page.rootAttrs.get('data-theme'), 'light');
+  assert.equal(stored(), undefined, 'light is what the system says, so nothing is stored');
+  assert.equal(page.byId('theme').textContent, 'Theme: light (system)');
 });
 
-test('a stored light choice survives a reload', () => {
+test('a stored dark choice survives a reload', () => {
   const first = bootPage();
   first.byId('theme').fire('click');
-  assert.equal(first.store.get('teamclaude-dashboard-theme'), 'light');
+  assert.equal(first.store.get('teamclaude-dashboard-theme'), 'dark');
   const reloaded = bootPage({ storedTheme: first.store.get('teamclaude-dashboard-theme') });
-  assert.equal(reloaded.rootAttrs.get('data-theme'), 'light');
-  assert.equal(reloaded.byId('theme').textContent, 'Theme: light');
+  assert.equal(reloaded.rootAttrs.get('data-theme'), 'dark');
+  assert.equal(reloaded.byId('theme').textContent, 'Theme: dark');
+});
+
+// The sidebar has six groups; the eleven old pages are tabs inside them and
+// keep their fragments, so a bookmark from before still opens the same page.
+const OLD_PAGES = {
+  overview: 'Home', quota: 'Accounts', accounts: 'Accounts', sessions: 'Activity', clients: 'Activity',
+  insights: 'Spend', openrouter: 'Spend', logs: 'Logs', problems: 'Logs', settings: 'Settings', routing: 'Settings',
+};
+const shownPages = page => Object.keys(OLD_PAGES).filter(k => page.byId('page-' + k).style.display === '');
+
+test('every old page fragment opens that page, inside its group', () => {
+  for (const [key, group] of Object.entries(OLD_PAGES)) {
+    const page = bootPage({ hash: '#' + key });
+    assert.deepEqual(shownPages(page), [key], `#${key}`);
+    assert.equal(page.byId('pageTitle').textContent, group, `#${key} is in ${group}`);
+    assert.equal(page.byId('menuLabel').textContent, group, 'the phone top bar names it too');
+    assert.equal(page.byId('pageTabs').style.display, key === 'overview' ? 'none' : '', 'Home has no tabs');
+  }
+  // A group's own key opens its first tab; anything else opens Home.
+  assert.deepEqual(shownPages(bootPage({ hash: '#activity' })), ['sessions']);
+  assert.deepEqual(shownPages(bootPage({ hash: '#spend' })), ['insights']);
+  assert.deepEqual(shownPages(bootPage({ hash: '#home' })), ['overview']);
+  assert.deepEqual(shownPages(bootPage({ hash: '#nope' })), ['overview']);
+  assert.deepEqual(shownPages(bootPage({ hash: '' })), ['overview']);
+});
+
+test('every group is in the sidebar, and its button goes back to the tab last open in it', () => {
+  const page = bootPage({ hash: '#overview' });
+  for (const group of ['Home', 'Accounts', 'Activity', 'Spend', 'Logs', 'Settings']) {
+    assert.equal(page.built.filter(e => /^navbtn/.test(e.className) && e.textContent === group).length, 1, `one sidebar button for ${group}`);
+  }
+  page.click('Accounts');
+  assert.deepEqual(shownPages(page), ['quota'], 'first visit: the first tab');
+  page.click('Sign-ins');
+  assert.deepEqual(shownPages(page), ['accounts']);
+  page.click('Home');
+  page.click('Accounts');
+  assert.deepEqual(shownPages(page), ['accounts'], 'back to the tab left open');
+});
+
+test('a red count reaches the sidebar group and the phone menu button; a plain count stays on its tab', async () => {
+  const page = bootPage({ hash: '#overview' });
+  await page.answer(200, { accounts: [{ name: 'a', provider: 'anthropic', unavailable: 'error' }, { name: 'b', provider: 'anthropic' }] });
+  assert.equal(page.byId('menuDot').style.display, '', 'the menu button shows a dot');
+  const red = page.built.filter(e => e.className === 'count bad' && e.style.display === '' && e.textContent === '1');
+  assert.equal(red.length, 2, 'one on the Problems tab, one on the Logs group');
+  const plain = page.built.filter(e => e.className === 'count' && e.style.display === '' && e.textContent === '2');
+  assert.equal(plain.length, 1, 'the account count is on the Sign-ins tab only');
+
+  await page.poll();
+  await page.answer(200, { accounts: [{ name: 'b', provider: 'anthropic' }] });
+  assert.equal(page.byId('menuDot').style.display, 'none', 'gone once nothing needs attention');
+});
+
+test('the phone drawer opens from the top bar, makes the page behind it inert, and closes', () => {
+  const page = bootPage({ hash: '#overview' });
+  const app = page.byId('app');
+  const open = () => page.byId('menuBtn').fire('click');
+  const isOpen = () => app.className === 'shell menu';
+
+  open();
+  assert.ok(isOpen());
+  assert.equal(page.byId('main').inert, true);
+  assert.equal(page.byId('topbar').inert, true);
+  assert.equal(page.document.activeElement, page.byId('closeMenu'), 'focus moves into the drawer');
+
+  page.byId('closeMenu').fire('click');
+  assert.ok(!isOpen());
+  assert.equal(page.byId('main').inert, false);
+  assert.equal(page.document.activeElement, page.byId('menuBtn'), 'and back to the button that opened it');
+
+  open();
+  app.fire('keydown', { key: 'Escape' });
+  assert.ok(!isOpen(), 'Escape closes it');
+
+  open();
+  page.byId('scrim').fire('click');
+  assert.ok(!isOpen(), 'a tap beside it closes it');
+
+  open();
+  page.click('Spend');
+  assert.ok(!isOpen(), 'picking a page closes it');
+  assert.deepEqual(shownPages(page), ['insights']);
+  assert.equal(page.document.activeElement, page.byId('menuBtn'));
 });
 
 test('accountControlRequest picks the endpoint and body from the spec', () => {
@@ -4891,7 +4981,7 @@ test('the Accounts page reads the event log while open, and draws each card\'s r
   assert.ok(page.findLast(e => e.textContent === '1 ok'), "the Claude account's own requests, not a namesake's");
   assert.ok(page.findLast(e => e.textContent === '1 failed' && e.className === 'bad'));
   assert.ok(page.findLast(e => e.textContent === '50.0%'));
-  page.click('Quota');
+  page.click('Limits');
   page.poll();
   await page.answer(200, AC_STATUS());
   assert.equal(page.requests.length, 0, 'another page reads status alone');
@@ -4914,7 +5004,7 @@ test('a key the event log refuses keeps the Accounts page and its key, without t
 test('leaving the Accounts page before the event log refuses its key keeps the key', async () => {
   const page = bootPage({ hash: '#accounts', storedKey: 'tc-client' });
   await page.answer(200, AC_STATUS());
-  page.click('Quota');
+  page.click('Limits');
   await page.answerTo('/teamclaude/logs?after=0', 403, { error: 'refused' });
   assert.equal(page.store.get('teamclaude-dashboard-key'), 'tc-client');
   assert.equal(page.byId('keybox').style.display, 'none');

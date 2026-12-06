@@ -106,7 +106,9 @@ You can also set a priority order, send certain models to certain accounts (`tea
 
 Open `http://localhost:3456/teamclaude/dashboard`, or run `teamclaude dashboard`. To use it from another machine, set `proxy.host` to `0.0.0.0` (or a Tailscale or LAN address), open the same page at that address, and sign in with the username and password set under **Settings**, **Dashboard password** (or enter the proxy key).
 
-- **Overview:** the page the dashboard opens on, on one screen. A calm headline says whether every provider is serving and requests succeed, a sentence counts the accounts resting until a reset, and it charts the requests of the last 3h 20m beside a square for each account and the ones back next.
+The sidebar has six pages: Home, Accounts (Quota as Limits, and Accounts as Sign-ins), Activity (Sessions, Clients), Spend (Insights, OpenRouter), Logs (Logs as Events, and Problems) and Settings (Settings as Setup, and Routing). Each holds the pages below as tabs.
+
+- **Overview:** the page the dashboard opens on (Home), on one screen. A calm headline says whether every provider is serving and requests succeed, a sentence counts the accounts resting until a reset, and it charts the requests of the last 3h 20m beside a square for each account and the ones back next.
 - **Quota:** how much is left on every account, as 5-hour, weekly and Fable bars with reset times. Tabs for Claude, Codex, Grok and each backend; each has pooled figures over a sortable table, and accounts that are out of quota fold into one line until you ask to see them. Click an account for its details. Enabled accounts whose quota can be read get a **Refresh quota** button, which checks it without spending any.
 - **Accounts:** **Sign in to Claude** and **Sign in to Codex** buttons add accounts from the browser, including from a phone or another computer. You can also sign an account in again, remove it, switch to it, disable it, or move it up or down the priority order.
 - **OpenRouter:** paste a read-only OpenRouter management key to see the balance left and how long it lasts at your pace, spend per day for the last 30 days, and the tokens, requests and spend for each model you used.
@@ -116,7 +118,7 @@ Open `http://localhost:3456/teamclaude/dashboard`, or run `teamclaude dashboard`
 - **Sessions, Routing and Settings:** what each conversation spent, which account each model goes to, the switch threshold, and the background quota check (off, or every 5 to 120 seconds).
 - **Linked instances:** run TeamRouter on more than one machine (a desktop and a server, say) and link them from **Settings**. One dashboard can then show and control all of them. Linking a machine to one that is already linked to others links it to those too. Off until you link something.
 
-The dashboard is dark by default, with a light theme one click away, and the layout fits a phone. Full tour: [docs/usage.md](docs/usage.md#status-dashboard-browser).
+The dashboard follows the system's light or dark setting, with a button to pick either, and on a phone the sidebar opens from a menu button. Full tour: [docs/usage.md](docs/usage.md#status-dashboard-browser).
 
 <table>
   <tr>
