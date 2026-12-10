@@ -2447,48 +2447,479 @@ export function overviewFleet(status, now) {
 }
 
 /**
- * The Overview's headline, calm unless something needs a person: requests
- * failing (under 80% succeeded over the traffic window), a provider with no
- * account serving, or some requests failing (under 95%). Accounts resting on
- * a spent window are ordinary rotation and are left to restingText.
+ * A time on Home, as a clock: "17:10". Local time, 24-hour, like the mockup
+ * the page was approved from.
  *
- * @param {ReturnType<typeof overviewFleet>} fleet
- * @param {number|null} rate  the share of requests that succeeded, null with none
- * @returns {{ text: string, tone: 'ok'|'warn'|'bad' }}
+ * @param {number} ms  epoch ms
  */
-export function overviewHeadline(fleet, rate) {
-  if (!fleet.total) return { text: fleet.disabled ? 'Every account is disabled' : 'No accounts yet', tone: 'bad' };
-  if (rate != null && rate < 0.8) return { text: 'Requests are failing', tone: 'bad' };
-  var gone = fleet.uncovered;
-  if (gone.length && gone.length === fleet.groups.length) return { text: 'No account can serve', tone: 'bad' };
-  if (gone.length) {
-    var names = gone.length === 1 ? gone[0] : gone.slice(0, -1).join(', ') + ' and ' + gone[gone.length - 1];
-    return { text: names + (gone.length === 1 ? ' has' : ' have') + ' no account serving', tone: 'warn' };
-  }
-  if (rate != null && rate < 0.95) return { text: 'Some requests are failing', tone: 'warn' };
-  return { text: 'All systems steady', tone: 'ok' };
+export function homeClock(ms) {
+  var d = new Date(ms);
+  /** @param {number} n */
+  var two = function (n) { return (n < 10 ? '0' : '') + n; };
+  return two(d.getHours()) + ':' + two(d.getMinutes());
 }
 
 /**
- * The sentence under the headline: how many accounts rest until a window
- * resets and when the first is back, then how many cannot serve for another
- * reason.
+ * A time on Home, said as briefly as it stays clear: the clock alone today,
+ * "Sun 20:00" within the week, and "Sun 21 20:00" further out, where a
+ * weekday alone would name two days.
  *
- * @param {ReturnType<typeof overviewFleet>} fleet
- * @param {number} [now]
+ * @param {number} ms  epoch ms
+ * @param {number} now  epoch ms
  */
-export function restingText(fleet, now) {
-  var at = now == null ? Date.now() : now;
+export function homeWhen(ms, now) {
+  var d = new Date(ms);
+  var n = new Date(now);
+  if (d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()) return homeClock(ms);
+  var day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()];
+  return day + (Math.abs(ms - now) > 6 * 86400000 ? ' ' + d.getDate() : '') + ' ' + homeClock(ms);
+}
+
+/**
+ * When something happens, for the headline: "tonight", "tomorrow morning",
+ * "Sunday night". An hour before 05:00 belongs to the night before it, the
+ * way a person says it. Past a week, the day and clock instead.
+ *
+ * @param {number} ms  epoch ms, after now
+ * @param {number} now  epoch ms
+ */
+export function homeDayPart(ms, now) {
+  var h = new Date(ms).getHours();
+  var part = h >= 5 && h < 12 ? 'morning' : h >= 12 && h < 18 ? 'afternoon' : 'night';
+  /** @param {number} t */
+  var midnight = function (t) { var x = new Date(t); x.setHours(0, 0, 0, 0); return x.getTime(); };
+  var day = h < 5 ? midnight(ms) - 1 : ms;
+  var days = Math.round((midnight(day) - midnight(now)) / 86400000);
+  if (days <= 0) return part === 'night' ? 'tonight' : 'this ' + part;
+  if (days === 1) return 'tomorrow ' + part;
+  if (days > 6) return 'on ' + homeWhen(ms, now);
+  return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date(day).getDay()] + ' ' + part;
+}
+
+/**
+ * Whether an enabled account is signed out: upstream refused its login
+ * (status `error`), so it serves nothing until someone signs it in again.
+ * The fleet forecast leaves these out too (fleet-forecast.js).
+ *
+ * @param {any} account  one entry of status.accounts
+ */
+export function homeSignedOut(account) {
+  return !!account && !account.disabled && account.status === 'error';
+}
+
+/**
+ * Home's accounts by provider, in the order the page reads them: Claude,
+ * Codex, Grok, then every third-party backend together. Each account carries
+ * the one state Home draws: `serving` (it has room now, the route target
+ * included), `resting` (accountState's resting, with when it is back if
+ * known) or `off` (signed out). Disabled accounts are left out, since
+ * nothing routes to them, and empty groups are dropped.
+ *
+ * @param {any} status  a GET /teamclaude/status reply
+ * @param {number} now  epoch ms
+ * @returns {{ key: string, tone: string, label: string, accounts: { account: any, state: 'serving'|'resting'|'off', routing: boolean, backAt: number|null }[] }[]}
+ */
+export function homeGroups(status, now) {
+  var s = status || {};
+  /** @type {{ key: string, tone: string, label: string, accounts: { account: any, state: 'serving'|'resting'|'off', routing: boolean, backAt: number|null }[] }[]} */
+  var groups = [['anthropic', 'claude', 'Claude'], ['codex', 'codex', 'Codex'], ['grok', 'grok', 'Grok'], ['backend', 'backend', 'Backends']].map(function (d) {
+    return { key: d[0], tone: d[1], label: d[2], accounts: [] };
+  });
+  (s.accounts || []).forEach(function (/** @type {any} */ a) {
+    if (!a || a.disabled) return;
+    var g = accountGroup(a);
+    var key = g.indexOf('backend:') === 0 ? 'backend' : g;
+    var group = groups.filter(function (x) { return x.key === key; })[0];
+    if (homeSignedOut(a)) { group.accounts.push({ account: a, state: 'off', routing: false, backAt: null }); return; }
+    var st = accountState(a, s, now);
+    group.accounts.push({ account: a, state: st.state === 'resting' ? 'resting' : 'serving', routing: st.state === 'routing', backAt: st.backAt });
+  });
+  return groups.filter(function (g) { return g.accounts.length > 0; });
+}
+
+/**
+ * Home's headline: one plain sentence per thing worth saying, worst news
+ * first. The Claude forecast when it says the pool runs out, a provider with
+ * no account that has room, requests failing (under 80% succeeded), and how
+ * many accounts are signed out. Accounts resting on a spent window are
+ * ordinary rotation and are not news.
+ *
+ * @param {any} status  a GET /teamclaude/status reply
+ * @param {ReturnType<typeof homeGroups>} groups
+ * @param {number|null} rate  the share of recent requests that succeeded, null with none
+ * @param {number} now  epoch ms
+ */
+export function homeHeadline(status, groups, rate, now) {
+  var s = status || {};
+  var all = s.accounts || [];
+  if (!groups.length) return all.length ? 'Every account is disabled.' : 'No accounts yet.';
+  /** @type {string[]} */
   var out = [];
-  var n = fleet.limited;
-  if (n) {
-    out.push(n === 1 ? '1 account is resting until its limits reset.' : n + ' accounts are resting until their limits reset.');
-    if (fleet.nextBack != null) out.push((n === 1 ? 'It is' : 'The next is') + ' back in ' + fmtUntil((fleet.nextBack - at) / 1000) + '.');
+  var f = s.fleetForecast;
+  var outNow = !!f && typeof f.allOutAt === 'number' && f.allOutAt <= now;
+  if (f && typeof f.allOutAt === 'number') out.push(outNow ? 'Claude is out of room.' : 'Claude may run out of room ' + homeDayPart(f.allOutAt, now) + '.');
+  var empty = groups.filter(function (g) {
+    return !(outNow && g.key === 'anthropic') && !g.accounts.some(function (x) { return x.state === 'serving'; });
+  }).map(function (g) { return g.label; });
+  if (empty.length) {
+    out.push((empty.length === 1 ? empty[0] + ' has' : empty.slice(0, -1).join(', ') + ' and ' + empty[empty.length - 1] + ' have') + ' no account with room.');
   }
-  var b = fleet.blocked;
-  if (b) out.push((n ? b + ' more' : b + (b === 1 ? ' account' : ' accounts')) + ' cannot serve right now.');
-  if (!out.length && fleet.total) out.push('Every account has room.');
-  return out.join(' ');
+  if (rate != null && rate < 0.8) out.push('Requests are failing.');
+  var gone = all.filter(homeSignedOut).length;
+  if (gone) out.push(gone === 1 ? 'One account is signed out.' : gone + ' accounts are signed out.');
+  return out.length ? out.join(' ') : 'Nothing needs you right now.';
+}
+
+/**
+ * The one thing that needs the owner, with what to do about it, or null.
+ * A signed-out account comes first, Claude before the rest since it also
+ * leaves the forecast; its action is a sign-in where the page may start one
+ * (`signIn`, needsSignIn's provider). Otherwise the first entry of problems()
+ * and a way to the Problems tab.
+ *
+ * @param {any} status  a GET /teamclaude/status reply
+ * @param {boolean} canSignIn  whether this caller may start a sign-in
+ * @returns {{ title: string, text: string, signIn: string|null, who: string|null, action: string, href: string } | null}
+ */
+export function homeAlert(status, canSignIn) {
+  var s = status || {};
+  var gone = (s.accounts || []).filter(homeSignedOut);
+  var claudeFirst = gone.filter(function (/** @type {any} */ a) { return accountGroup(a) === 'anthropic'; })
+    .concat(gone.filter(function (/** @type {any} */ a) { return accountGroup(a) !== 'anthropic'; }));
+  var a = claudeFirst[0];
+  if (a) {
+    var week = quotaMeter('7-day', (a.quota || {}).unified7d, null);
+    /** @type {string[]} */
+    var text = [];
+    if (week.left != null) text.push('It had ' + Math.round(week.left * 100) + '% of its week left.');
+    if (accountGroup(a) === 'anthropic' && a.type === 'oauth') text.push('The forecast leaves it out until you sign it in again.');
+    var more = claudeFirst.length - 1;
+    if (more) text.push(more === 1 ? '1 more account is signed out.' : more + ' more accounts are signed out.');
+    var who = a.email || a.name;
+    return { title: who + ' is signed out.', text: text.join(' '), signIn: canSignIn ? needsSignIn(a) : null, who: who, action: 'Sign in again', href: '#accounts' };
+  }
+  var p = problems(s)[0];
+  return p ? { title: p.text, text: '', signIn: null, who: null, action: 'See problems', href: '#problems' } : null;
+}
+
+/**
+ * Home's "Will I run out?" card, from the Claude rotation forecast. The
+ * forecast covers the 5-hour and weekly limits of the signed-in Claude
+ * subscription accounts and nothing else, so the card says so. With no
+ * forecast it gives the reason fleetForecastState names. Under it, one row
+ * per provider: how many accounts have room, and one seat per account.
+ *
+ * @param {any} status  a GET /teamclaude/status reply
+ * @param {ReturnType<typeof homeGroups>} groups
+ * @param {number} now  epoch ms
+ */
+export function homeRunout(status, groups, now) {
+  var s = status || {};
+  var f = s.fleetForecast;
+  var reason = f && typeof f.allOutAt === 'number' ? 'forecast' : (s.fleetForecastState || {}).reason;
+  var verdict = 'No forecast';
+  var tone = '';
+  var why = 'No signed-in Claude plan to forecast.';
+  if (reason === 'forecast') {
+    var out = f.allOutAt > now;
+    verdict = 'Claude, ' + (out ? homeWhen(f.allOutAt, now) : 'out now');
+    tone = out ? 'warn' : 'bad';
+    why = typeof f.firstBackAt === 'number' && f.firstBackAt > now ? 'First account expected back ' + homeWhen(f.firstBackAt, now) + '.' : '';
+  } else if (reason === 'clear') {
+    verdict = 'Not in 14 days';
+    why = 'Claude is not forecast to run out of room in the next 14 days.';
+  } else if (reason === 'learning' || reason === 'thin') {
+    verdict = 'No forecast yet';
+    why = reason === 'learning' ? 'The forecast needs 48 hours of readings.' : 'The readings are too far apart to forecast from yet.';
+  }
+  var rows = groups.map(function (g, i) {
+    var room = g.accounts.filter(function (x) { return x.state === 'serving'; }).length;
+    return {
+      tone: g.tone,
+      text: g.label + ', ' + room + ' of ' + g.accounts.length + (i === 0 ? ' serving' : ''),
+      seats: g.accounts.map(function (x) { return x.state; }),
+    };
+  });
+  return { label: 'Claude rotation forecast, 5-hour and weekly limits only', verdict: verdict, tone: tone, why: why, rows: rows };
+}
+
+/**
+ * A share as Home prints it: one decimal, "99.4%".
+ *
+ * @param {number} rate  0 to 1
+ */
+export function homePct(rate) {
+  return (Math.round(rate * 1000) / 10).toFixed(1) + '%';
+}
+
+/**
+ * Home's "Is anything broken?" card: how many problems the Problems tab
+ * lists, the signed-out accounts by name, and how the requests in the
+ * traffic window went.
+ *
+ * @param {any} status  a GET /teamclaude/status reply
+ * @param {{ ok: number, failed: number, rate: number|null }} traffic  trafficScale's totals
+ * @param {string} span  the traffic window, as "3 h 20 m"
+ */
+export function homeBroken(status, traffic, span) {
+  var s = status || {};
+  var n = problems(s).length;
+  var gone = (s.accounts || []).filter(homeSignedOut).map(function (/** @type {any} */ a) { return String(a.name); });
+  var first = problems(s)[0];
+  var lead = gone.length === 1 ? gone[0] + ' is signed out.' : gone.length ? gone.length + ' accounts are signed out.' : first ? first.text : 'No account needs you.';
+  /** @type {string[][]} */
+  var rows = [];
+  if (traffic.rate != null) {
+    rows.push(['Succeeded, last ' + span, homePct(traffic.rate)]);
+    rows.push(['Failed requests', traffic.failed.toLocaleString('en-US') + ' of ' + (traffic.ok + traffic.failed).toLocaleString('en-US')]);
+  }
+  if (gone.length) rows.push(['Signed out', gone.join(', ')]);
+  return {
+    verdict: n ? n + (n === 1 ? ' problem' : ' problems') : 'No problems',
+    tone: n ? 'bad' : '',
+    why: lead,
+    more: traffic.rate == null ? 'No requests in the last ' + span + '.' : homePct(traffic.rate) + ' of recent requests succeeded.',
+    rows: rows,
+    link: gone.length ? { text: 'Fix it in Accounts', href: '#accounts' } : { text: 'See problems', href: '#problems' },
+  };
+}
+
+/**
+ * Home's "What's using it?" card: the client key that sent the most requests
+ * in the last 24 hours, the next one, the total sent with a key, and how many
+ * sessions are open.
+ *
+ * @param {any} status  a GET /teamclaude/status reply
+ */
+export function homeUsage(status) {
+  var s = status || {};
+  var clients = s.clients || {};
+  var open = Number((s.sessions || {}).active) || 0;
+  var openText = open === 1 ? '1 session open' : open + ' sessions open';
+  var keys = Object.keys(clients).map(function (name) { return { name: name, requests: usageFor(clients[name], '24h').requests }; })
+    .filter(function (r) { return r.requests > 0; })
+    .sort(function (a, b) { return b.requests - a.requests || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0); });
+  /** @param {number} n */
+  var reqs = function (n) { return n.toLocaleString('en-US') + (n === 1 ? ' request' : ' requests'); };
+  if (!keys.length) return { verdict: openText, why: 'No client key has sent a request in the last 24 h.', rows: [], total: null };
+  var total = keys.reduce(function (t, r) { return t + r.requests; }, 0);
+  return {
+    verdict: keys[0].name,
+    why: 'Top client key by requests, last 24 h. ' + openText + '.',
+    rows: keys.slice(0, 2).map(function (r) { return [r.name + ', 24 h', reqs(r.requests)]; }),
+    total: ['Total with a client key, 24 h', reqs(total)],
+  };
+}
+
+/**
+ * Dollars as Home prints them: "$5.20", "$1,204.00".
+ *
+ * @param {number} v
+ */
+export function homeMoney(v) {
+  var n = Number(v) || 0;
+  return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/**
+ * Home's "What's it costing?" card. OpenRouter spend over the last 7 full UTC
+ * days leads when the page holds an OpenRouter reading; Home does not read
+ * openrouter.ai itself, so that is once the OpenRouter tab has. Under it: the
+ * OpenRouter balance, each backend's balance, Claude extra usage this month
+ * (summed over the accounts whose billing reading states it), and the
+ * estimated API value of the last 7 days from the usage history. With no
+ * OpenRouter reading, the first of the others that is known leads instead.
+ *
+ * @param {any} status  a GET /teamclaude/status reply
+ * @param {any} openRouter  a GET /teamclaude/openrouter reply the page holds, or null
+ * @param {any} insights  a GET /teamclaude/insights?range=7d reply, or null
+ * @param {number} now  epoch ms
+ */
+export function homeCost(status, openRouter, insights, now) {
+  var s = status || {};
+  /** @type {{ label: string, value: string, est?: boolean }[]} */
+  var rows = [];
+  /** @type {string[]} */
+  var notes = [];
+  var label = '';
+  var verdict = '';
+  var or = openRouter && openRouter.configured ? openRouter : null;
+  var days = or && or.activity && Array.isArray(or.activity.days) ? or.activity.days : null;
+  if (days) {
+    var today = new Date(now).toISOString().slice(0, 10);
+    var full = days.filter(function (/** @type {any} */ d) { return typeof d.date === 'string' && d.date < today; })
+      .sort(function (/** @type {any} */ a, /** @type {any} */ b) { return a.date < b.date ? -1 : 1; }).slice(-7);
+    label = 'OpenRouter spend, last 7 full UTC days';
+    verdict = homeMoney(full.reduce(function (/** @type {number} */ t, /** @type {any} */ d) { return t + (Number(d.cost) || 0); }, 0));
+  }
+  if (or && or.credits && typeof or.credits.remaining === 'number') rows.push({ label: 'OpenRouter balance', value: homeMoney(or.credits.remaining) });
+  (s.accounts || []).forEach(function (/** @type {any} */ a) {
+    var b = a && !a.disabled && a.backend ? (a.quota || {}).backend : null;
+    if (!b || typeof b.text !== 'string') return;
+    var m = b.label === 'Balance' ? [b.text, b.text] : /balance (\S+)$/.exec(b.text);
+    if (!m) return;
+    var name = groupLabel(accountGroup(a));
+    rows.push({ label: name + ' balance', value: m[1] });
+    notes.push(name + ' bills separately and its spend is not shown.');
+  });
+  /** @type {any} */
+  var spend = null;
+  var used = 0;
+  (s.accounts || []).forEach(function (/** @type {any} */ a) {
+    var sp = a && accountGroup(a) === 'anthropic' ? (a.quota || {}).spend : null;
+    if (!sp || typeof sp.usedMinor !== 'number' || (spend && sp.currency !== spend.currency)) return;
+    spend = spend || sp;
+    used += sp.usedMinor;
+  });
+  var extra = '';
+  if (spend) {
+    var exp = Number.isInteger(spend.exponent) && spend.exponent >= 0 && spend.exponent <= 6 ? spend.exponent : 2;
+    var sym = spend.currency == null || spend.currency === 'USD' ? '$' : spend.currency + ' ';
+    extra = sym + (used / Math.pow(10, exp)).toLocaleString('en-US', { minimumFractionDigits: exp, maximumFractionDigits: exp });
+    notes.unshift(used ? 'Claude extra usage this month: ' + extra + '.' : 'No Claude extra usage this month.');
+  }
+  var cost = insights && insights.cost && typeof insights.cost.total === 'number' ? '≈ ' + homeMoney(insights.cost.total) : '';
+  if (!verdict && extra) { label = 'Claude extra usage, this month'; verdict = extra; extra = ''; }
+  if (extra) rows.push({ label: 'Claude extra, month', value: extra });
+  if (!verdict && cost) { label = 'Estimated API value, 7 days'; verdict = cost; cost = ''; }
+  if (cost) rows.push({ label: 'Estimated API value, 7 days', value: cost, est: true });
+  if (!openRouter) notes.push('OpenRouter spend shows here once the OpenRouter tab has read it.');
+  return { label: label, verdict: verdict || '—', why: notes.join(' '), rows: rows };
+}
+
+/**
+ * What one account's row in the week ahead says, from what is known now:
+ * a serving account has room until a reset nobody has forecast, a resting
+ * one is out until it is back, a signed-out one needs its owner. `spans`
+ * are [from, state] pairs, each state holding until the next; `resets`
+ * the window resets inside the account's reading.
+ *
+ * @param {{ account: any, state: string, routing: boolean, backAt: number|null }} entry  one of homeGroups()'s accounts
+ * @param {number} now  epoch ms
+ */
+export function homeAccountRow(entry, now) {
+  var a = entry.account || {};
+  var q = a.quota || {};
+  var meters = accountMeters(a, undefined, now);
+  /** @type {Record<string, string>} */
+  var SHORT = { '5-hour limit': '5 h', 'Monthly limit': 'month', Session: '5 h', Weekly: 'week', Monthly: 'month', Tokens: 'tokens' };
+  // The 7-day label is matched by pattern: the page keeps that label string
+  // in accountMeters alone, so the weekly row follows one rule.
+  /** @param {string} label */
+  var short = function (label) { return /^7-day limit$/.test(label) ? 'week' : SHORT[label]; };
+  var ordered = [meters.slots[2], meters.slots[1], meters.slots[0]].filter(function (m) { return m && m.left != null && short(m.label); });
+  /** @param {any} v */
+  var future = function (v) { var t = parseTs(v); return isFinite(t) && t > now ? t : null; };
+  /** @type {number[]} */
+  var resets = [];
+  ordered.forEach(function (/** @type {any} */ m) {
+    var t = future(m.resetAt);
+    if (t == null) return;
+    var at = t;
+    if (!resets.some(function (r) { return Math.abs(r - at) < 60000; })) resets.push(at);
+  });
+  var week = ordered.filter(function (/** @type {any} */ m) { return short(m.label) === 'week' || short(m.label) === 'month'; })[0];
+  var weekReset = week ? future(week.resetAt) : null;
+  var weekWord = week && short(week.label) === 'month' ? 'Month' : 'Week';
+  var five = future(q.unified5hReset);
+  var plan = ordered.map(function (/** @type {any} */ m) { return short(m.label) + ' ' + Math.round(m.left * 100) + '% left'; });
+  if (meters.text) plan.push(meters.text);
+  if (!plan.length && a.type === 'apikey') plan.push('API key');
+  /** @type {{ name: string, plan: string, spans: [number, string][], resets: number[], nowDot: boolean, note: string, tone: string, short: string, later: string }} */
+  var row = { name: String(a.email || a.name || ''), plan: plan.join(' · '), spans: [[now, 'nofc']], resets: resets, nowDot: false, note: '', tone: '', short: '', later: '' };
+  if (entry.state === 'off') {
+    row.spans = [[now, 'off']];
+    row.resets = [];
+    row.plan = week && week.left != null ? 'had ' + Math.round(week.left * 100) + '% of ' + weekWord.toLowerCase() + ' left' : row.plan;
+    row.note = 'Signed out. Sign in to use it.';
+    row.tone = 'bad';
+    row.short = 'Signed out';
+    return row;
+  }
+  if (entry.state === 'resting') {
+    var back = entry.backAt;
+    if (back == null) {
+      row.note = 'Not serving right now. No reset is known.';
+      row.tone = 'warn';
+      row.short = 'Not serving';
+      return row;
+    }
+    row.spans = [[now, 'rest'], [back, 'nofc']];
+    if (resets.indexOf(back) < 0) resets.push(back);
+    var when = homeWhen(back, now);
+    var onWeek = weekReset != null && Math.abs(weekReset - back) < 60000;
+    var onFive = five != null && Math.abs(five - back) < 60000;
+    row.note = onWeek ? 'Resting at its ' + weekWord.toLowerCase() + 'ly limit until ' + when + '.'
+      : onFive ? 'At its 5-hour limit. Back at ' + when + '.' + (weekReset != null ? ' ' + weekWord + ' resets ' + homeWhen(weekReset, now) + '.' : '')
+        : 'Paused until ' + when + '.';
+    row.tone = 'warn';
+    row.short = 'Back ' + when;
+    row.later = 'Back ' + when;
+    return row;
+  }
+  row.nowDot = true;
+  var low = ordered.filter(function (/** @type {any} */ m) { return m.left < 0.3; })[0];
+  var resetText = weekReset != null ? weekWord + ' resets ' + homeWhen(weekReset, now)
+    : five != null ? '5-hour window resets ' + homeWhen(five, now)
+      : resets.length ? 'Window resets ' + homeWhen(resets[0], now) : '';
+  row.note = (low ? 'Low: ' + Math.round(low.left * 100) + '% left.' : entry.routing ? 'Serving now.' : 'Has room now.') + (resetText ? ' ' + resetText + '.' : '');
+  row.tone = low ? 'warn' : '';
+  row.short = entry.routing ? 'Serving' : week ? Math.round(week.left * 100) + '% left' : 'Has room';
+  row.later = resetText;
+  return row;
+}
+
+/**
+ * The Claude pool's row in the week ahead, drawn from fleetForecast: room
+ * until the forecast run-out, then the gap until the first account is back,
+ * to scale, then time nobody has forecast. With no forecast, the reason.
+ *
+ * @param {any} status  a GET /teamclaude/status reply
+ * @param {number} now  epoch ms
+ */
+export function homePoolRow(status, now) {
+  var s = status || {};
+  var f = s.fleetForecast;
+  var st = s.fleetForecastState || {};
+  var reason = f && typeof f.allOutAt === 'number' ? 'forecast' : st.reason;
+  var cover = typeof st.eligible === 'number' && st.eligible > 0 ? ' · covers ' + st.covered + ' of ' + st.eligible + ' signed-in accounts' : '';
+  /** @type {{ name: string, plan: string, spans: [number, string][], resets: number[], nowDot: boolean, note: string, tone: string, short: string, later: string, pool: boolean }} */
+  var row = { name: 'Claude pool', plan: '5-hour and weekly forecast' + cover, spans: [[now, 'nofc']], resets: [], nowDot: false, note: '', tone: '', short: '', later: '', pool: true };
+  if (reason === 'forecast') {
+    var out = f.allOutAt > now;
+    var back = typeof f.firstBackAt === 'number' && f.firstBackAt > Math.max(now, f.allOutAt) ? f.firstBackAt : null;
+    row.spans = out ? [[now, 'serve'], [f.allOutAt, 'gap']] : [[now, 'gap']];
+    if (back != null) row.spans.push([back, 'nofc']);
+    var backText = back != null ? 'First account expected back ' + homeWhen(back, now) + '.' : '';
+    var when = homeWhen(f.allOutAt, now);
+    row.note = (out ? 'Rotation may run out of room about ' + when + ', ' + (f.boundBy === '5h' ? 'on 5-hour limits' : 'mostly on weekly limits') + '.' : 'Rotation is out of room now.') + (backText ? ' ' + backText : '');
+    row.tone = out ? 'warn' : 'bad';
+    row.short = out ? 'Has room' : 'Out of room';
+    row.later = (out ? 'May run out of room ' + when + '.' : '') + (backText ? (out ? ' ' : '') + backText : '');
+  } else if (reason === 'clear') {
+    row.spans = [[now, 'serve']];
+    row.note = 'Not forecast to run out of room in 14 days.';
+    row.short = 'Not in 14 days';
+  } else if (reason === 'learning' || reason === 'thin') {
+    row.note = reason === 'learning' ? 'No forecast yet. It needs 48 hours of readings.' : 'No forecast yet. The readings are too far apart.';
+    row.short = 'No forecast yet';
+  } else {
+    row.note = 'Nothing to forecast: no signed-in Claude plan.';
+    row.short = 'No forecast';
+  }
+  return row;
+}
+
+/**
+ * The newest account events for Home's list, newest first: everything the
+ * event log holds but the per-request usage lines, which the requests chart
+ * already counts.
+ *
+ * @param {any[]} events  the event log, oldest first
+ * @param {number} n
+ */
+export function homeEvents(events, n) {
+  return (events || []).filter(function (e) { return e && e.kind !== 'usage'; }).slice(-n).reverse();
 }
 
 /**
@@ -2522,44 +2953,6 @@ export function trafficScale(buckets) {
   var ticks = [];
   for (var v = 0; v <= top; v += step) ticks.push(v);
   return { bars: bars, ok: ok, failed: failed, rate: ok + failed > 0 ? ok / (ok + failed) : null, top: top, ticks: ticks, peak: peak, empty: max === 0 };
-}
-
-/**
- * The Overview's traffic line as SVG path data in a `w` by `h` box: one point
- * per value, evenly spaced from edge to edge, the largest touching `top` and
- * zero on the bottom edge. Between points the curve keeps each slope's sign
- * (Fritsch-Butland tangents), so it never rises above a peak or dips below
- * zero the way a plain spline does. `area` is the line closed along the
- * bottom for the fill under it, and `end` the last point, for its dot.
- *
- * @param {number[]} values  two or more
- * @param {number} w
- * @param {number} h
- * @param {number} top
- * @returns {{ line: string, area: string, end: { x: number, y: number } }}
- */
-export function wavePath(values, w, h, top) {
-  var max = Math.max.apply(null, values.concat([0])) || 1;
-  var n = values.length;
-  var dx = w / (n - 1);
-  var pts = values.map(function (v, i) { return { x: i * dx, y: top + (1 - v / max) * (h - top) }; });
-  /** @param {number} v */
-  var r = function (v) { return Math.round(v * 100) / 100; };
-  /** @type {number[]} */
-  var d = [];
-  for (var i = 0; i < pts.length - 1; i++) d.push((pts[i + 1].y - pts[i].y) / dx);
-  var m = pts.map(function (_, i) {
-    if (i === 0) return d[0];
-    if (i === pts.length - 1) return d[i - 1];
-    return d[i - 1] * d[i] > 0 ? 2 * d[i - 1] * d[i] / (d[i - 1] + d[i]) : 0;
-  });
-  var line = 'M' + r(pts[0].x) + ',' + r(pts[0].y);
-  for (var j = 0; j < pts.length - 1; j++) {
-    var a = pts[j], b = pts[j + 1];
-    line += ' C' + r(a.x + dx / 3) + ',' + r(a.y + m[j] * dx / 3) + ' ' + r(b.x - dx / 3) + ',' + r(b.y - m[j + 1] * dx / 3) + ' ' + r(b.x) + ',' + r(b.y);
-  }
-  var end = pts[pts.length - 1];
-  return { line: line, area: line + ' L' + r(w) + ',' + r(h) + ' L0,' + r(h) + ' Z', end: { x: end.x, y: end.y } };
 }
 
 /**
@@ -4198,7 +4591,8 @@ const SHARED_HELPERS = [
   codexResetsLeft, codexResetsSummary, canRedeemReset, redeemResetRequest, redeemResetOutcome, resetClickStep,
   codexResetExpiry, shortDate, resetsLeftText, resetCreditAlerts,
   meterTone, quotaMeter, exhaustedMeter, fableLabel, statesWindows, accountMeters, accountQuotaExhausted, poolSummary, accountGroup, groupLabel, providerTabs,
-  servingOnExtraUsage, fmtUntil, resolveSwitchThreshold, resolveFleetThreshold, resolveMaxUsage, accountState, overviewFleet, overviewHeadline, restingText, trafficScale, wavePath, requestStrip,
+  servingOnExtraUsage, fmtUntil, resolveSwitchThreshold, resolveFleetThreshold, resolveMaxUsage, accountState, overviewFleet, trafficScale, requestStrip,
+  homeClock, homeWhen, homeDayPart, homeSignedOut, homeGroups, homeHeadline, homeAlert, homeRunout, homePct, homeBroken, homeUsage, homeMoney, homeCost, homeAccountRow, homePoolRow, homeEvents,
   accountStatusText, accountInState, accountFilter, accountCard, isCurrentAccount, quotaCell, quotaRow, nextQuotaSort, quotaSection, parseTs, fmtAgo,
   mergeLogEvents, filterLogEvents, logEventFailed, logStatusChip, logSearchMatch, logTime, logRow, logEventClient, logEventTone, logReading, logCountText,
   providerTone, needsSignIn, fileSignInHint, isLoopbackHost, signInRequest, signInPlan, signInStatusOutcome, removeRequest, removeOutcome,
@@ -4897,39 +5291,8 @@ const PAGE = `<!doctype html>
     #updList tr.ulog { display: block; padding-top: 0; }
     #updList td.um, #updList td.uv { white-space: normal; overflow-wrap: anywhere; }
   }
-  .ovhero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px 32px; align-items: start; margin-top: 4px; }
-  .ovhero::before { content: ""; position: absolute; inset: -40px 0 -90px 35%; background: radial-gradient(55% 65% at 55% 60%, color-mix(in srgb, var(--ok) 9%, transparent), transparent 70%); pointer-events: none; }
-  .ovhero > * { position: relative; min-width: 0; }
-  .ovtitle { font-size: clamp(42px, 4.6vw, 64px); line-height: 1; font-weight: 750; letter-spacing: -.045em; }
-  .ovdot { color: var(--ok); }
-  .ovtitle.tone-warn .ovdot { color: var(--warn); }
-  .ovtitle.tone-bad .ovdot { color: var(--bad); }
-  .ovsub { margin-top: 16px; font: 13.5px/1.5 var(--mono); color: var(--dim); overflow-wrap: anywhere; }
-  .ovrest { margin-top: 6px; color: var(--dim); max-width: 64ch; }
-  .ovattn { margin-top: 6px; display: flex; gap: 8px; align-items: baseline; }
-  .ovattn::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--warn); flex: none; transform: translateY(-1px); }
-  .ovactions { display: flex; gap: 8px 20px; align-items: center; flex-wrap: wrap; margin-top: 18px; }
-  .ovpill { background: var(--text); color: var(--bg); border: 0; border-radius: 999px; padding: 10px 20px; font-weight: 650; cursor: pointer; }
-  .ovpill:hover { filter: brightness(1.08); }
-  .ovlink { background: none; border: 0; padding: 4px 2px; font-weight: 600; color: var(--text); cursor: pointer; }
-  .ovlink:hover { text-decoration: underline; }
-  .ovpill:focus-visible, .ovlink:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .ovcard { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; min-width: 0; }
-  .ovhandled { padding: 18px 22px; background: color-mix(in srgb, var(--panel) 88%, transparent); }
-  .ovhtop { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
   .ovlabel { font: 600 11.5px/1.2 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
-  .ovlive { display: inline-flex; align-items: center; gap: 6px; font: 700 11px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent); border-radius: 999px; padding: 4px 10px; }
-  .ovlive::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  .ovlive.off { color: var(--dim); border-color: var(--line2); }
-  .ovbig { font: 600 46px/1.1 var(--mono); letter-spacing: -.03em; margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
-  .ovwin { font: 12.5px/1.5 var(--mono); color: var(--dim); }
-  .ovratio { display: flex; gap: 2px; height: 6px; margin: 14px 0 12px; }
-  .ovratio i { display: block; height: 100%; border-radius: 3px; background: var(--ok); }
-  .ovratio i.bad { min-width: 6px; }
-  .ovratio i.none { flex: 1; background: var(--track); }
-  .ovwave { position: relative; height: 84px; }
-  .ovwave svg { display: block; width: 100%; height: 100%; overflow: visible; }
-  .ovwdot { position: absolute; right: -5px; width: 10px; height: 10px; margin-top: -5px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--bg); pointer-events: none; }
   .ovtiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 14px; }
   .ovtile { padding: 16px 20px; }
   .ovtick { width: 30px; height: 3px; border-radius: 2px; background: var(--line2); margin-bottom: 12px; }
@@ -4944,14 +5307,12 @@ const PAGE = `<!doctype html>
   .ovmeter i { display: block; height: 100%; border-radius: 2px; background: var(--ok); }
   .ovmeter i.warn { background: var(--warn); }
   .ovmeter i.bad { background: var(--bad); }
-  .ovgrid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; margin-top: 16px; align-items: start; }
   .ovchart { padding: 18px 24px 14px; overflow: hidden; }
-  .ovchart h2, .ovfhead h2 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; text-transform: none; color: var(--text); }
+  .ovchart h2 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; text-transform: none; color: var(--text); }
   .ovchart > .ovlegend { margin: 10px 0 18px; }
   .ovlegend { display: flex; gap: 18px; flex-wrap: wrap; font: 12.5px/1 var(--mono); color: var(--dim); }
   .ovlegend b { color: var(--text); font-weight: 600; }
-  .ovkey { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--ok); }
-  .ovkey.bad, .ovratio i.bad, .ovstrip i.bad { background: var(--bad) repeating-linear-gradient(135deg, transparent 0 2px, rgba(0,0,0,.35) 2px 3px); }
+  .ovstrip i.bad { background: var(--bad) repeating-linear-gradient(135deg, transparent 0 2px, rgba(0,0,0,.35) 2px 3px); }
   .ovplot, .ovx { position: relative; margin-left: 30px; }
   .ovplot svg { display: block; width: 100%; height: 176px; }
   .ovy { position: absolute; right: calc(100% + 6px); transform: translateY(-50%); font: 11px var(--mono); color: var(--faint); }
@@ -4977,26 +5338,6 @@ const PAGE = `<!doctype html>
   .ovstrip i { flex: 1; height: 14px; border-radius: 2px; background: var(--track); }
   .ovstrip i.ok { background: var(--ok); }
   .ovpct { font: 600 12.5px/1 var(--mono); }
-  .ovfleet { padding: 18px 22px; }
-  .ovfhead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .ovfcount { font: 12.5px/1 var(--mono); color: var(--dim); }
-  .ovgroups { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
-  .ovgroup { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; align-items: start; }
-  .ovgroup .ovbadge { justify-self: start; }
-  .ovcells { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 1px; }
-  .ovcell { flex: none; width: 18px; height: 18px; border-radius: 4px; border: 1.5px solid var(--line2); }
-  .ovcell.serving, .ovcell.routing { background: var(--ok); border-color: var(--ok); }
-  .ovcell.routing { outline: 2px solid var(--text); outline-offset: 1px; }
-  .ovfkey { display: flex; gap: 6px 16px; flex-wrap: wrap; margin-top: 16px; font-size: 12px; color: var(--dim); }
-  .ovfkey span { display: inline-flex; align-items: center; gap: 7px; }
-  .ovfkey .ovcell { width: 11px; height: 11px; border-radius: 3px; }
-  .ovfkey .ovcell.routing { outline-width: 1.5px; }
-  .ovnext { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
-  .ovnext .ovlabel { margin-bottom: 6px; font-size: 11px; }
-  .ovnrow { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; padding: 3px 0; }
-  .ovnrow span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ovnrow span:last-child { flex: none; font-family: var(--mono); color: var(--dim); }
-  .ovnote { padding: 10px 0 4px; font-size: 12px; color: var(--dim); }
   .acsum { font: 13px/1.6 var(--mono); color: var(--dim); margin: -8px 0 14px; }
   .actabs { margin: 4px 0 12px; }
   .acbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
@@ -5057,17 +5398,181 @@ const PAGE = `<!doctype html>
   .oractions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   @media (max-width: 1080px) {
     .ovtiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .ovgrid { grid-template-columns: minmax(0, 1fr); }
-  }
-  @media (max-width: 900px) {
-    .ovhero { grid-template-columns: minmax(0, 1fr); }
   }
   @media (max-width: 760px) {
     .ovtiles { gap: 10px; }
     .ovtile { padding: 16px; }
     .ovtile .v { font-size: 24px; }
-    .ovchart, .ovfleet { padding: 16px; }
-    .ovbig { font-size: 40px; }
+    .ovchart { padding: 16px; }
+  }
+  /* Home (#81). The provider colours here are the approved redesign's
+     (Claude blue, Codex green, backends orange) and stay scoped to Home
+     until the other pages are restyled (#83). Red marks current problems,
+     amber forecasts. */
+  .home {
+    --h-claude: #4ea3e0; --h-codex: #48b874; --h-grok: #5fc3d6; --h-backend: #f08a33;
+    --h-bad-tint: #3e1a17; --h-bad-ink: #ff9b92; --h-warn-ink: #e3b04b; --h-okbar: #7d858e; --h-rest: #828b95;
+    display: grid; gap: 24px; font-variant-numeric: tabular-nums;
+  }
+  :root[data-theme="light"] .home {
+    --h-claude: #2b86c9; --h-codex: #2f9a5a; --h-grok: #1f8ea6; --h-backend: #e2771c;
+    --h-bad-tint: #fbe2df; --h-bad-ink: #a32118; --h-warn-ink: #8a5a00; --h-okbar: #8a9098; --h-rest: #9aa098;
+  }
+  .home h1, .home h2, .home p { margin: 0; }
+  .home .claude { --h: var(--h-claude); } .home .codex { --h: var(--h-codex); } .home .grok { --h: var(--h-grok); } .home .backend { --h: var(--h-backend); }
+  .hmstatus { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
+  .hmstatus h1 { font-size: 32px; line-height: 1.15; font-weight: 650; letter-spacing: -.025em; max-width: 34ch; text-wrap: balance; }
+  .hmmeta { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 13px; white-space: nowrap; }
+  .hmlive { width: 8px; height: 8px; border-radius: 50%; background: var(--h-codex); flex: none; }
+  .hmlive.off { background: var(--h-rest); }
+  .hmalert { display: grid; grid-template-columns: 20px 1fr auto; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--bad) 45%, transparent); border-radius: 8px; background: var(--h-bad-tint); }
+  .hmalert > svg { width: 20px; height: 20px; fill: none; stroke: var(--h-bad-ink); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .hmalert b { font-weight: 600; }
+  .hmalert p { color: var(--dim); }
+  .hmbtn { padding: 7px 14px; border-radius: 6px; border: 1px solid transparent; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; background: var(--text); color: var(--panel); }
+  .hmbtn:hover { background: color-mix(in srgb, var(--text) 85%, var(--panel)); }
+  .hmanswers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .hmanswer { padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; color: inherit; text-decoration: none; }
+  .hmanswer + .hmanswer { border-left: 1px solid var(--line); }
+  .hmanswer h2 { font-size: 13px; font-weight: 600; color: var(--dim); text-transform: none; letter-spacing: normal; margin: 0; }
+  .hmverdict { font-size: 24px; line-height: 1.12; font-weight: 650; letter-spacing: -.02em; overflow-wrap: anywhere; }
+  .hmverdict.bad { color: var(--h-bad-ink); }
+  .hmverdict.warn { color: var(--h-warn-ink); }
+  .hmwhy { color: var(--dim); font-size: 13px; }
+  .hmvlabel { color: var(--dim); font-size: 12px; margin-bottom: -8px !important; }
+  .hmkv { display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; font-size: 12px; color: var(--dim); align-items: center; }
+  .hmkv b { color: var(--text); font-weight: 600; text-align: right; white-space: nowrap; }
+  .hmkv b.est { font-weight: 400; color: var(--faint); }
+  .hmkv .tot { border-top: 1px solid var(--line); padding-top: 5px; }
+  .hmwho { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-weight: 500; }
+  .hmchip { width: 10px; height: 10px; border-radius: 2px; flex: none; display: inline-block; background: var(--h); }
+  .hmseats { display: inline-flex; gap: 3px; justify-self: end; flex-wrap: wrap; justify-content: flex-end; }
+  .hmseats i { width: 14px; height: 10px; border-radius: 2px; box-shadow: inset 0 0 0 1.5px var(--h-rest); }
+  .hmseats i.on { background: var(--h); box-shadow: none; }
+  .hmseats i.off { background: repeating-linear-gradient(135deg, var(--h-bad-tint) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1.5px var(--bad); }
+  .hmmore { margin-top: auto; padding-top: 4px; font-size: 13px; font-weight: 600; color: var(--text); display: inline-flex; gap: 6px; align-items: center; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+  .hmanswer:hover .hmmore, a.hmmore:hover { text-decoration-thickness: 2px; }
+  .hmmore svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; }
+  .hmanswer:focus-visible, a.hmmore:focus-visible, .hmbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+  .hmpanel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px 20px; min-width: 0; }
+  .hmphead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; margin-bottom: 14px; }
+  .hmphead h2 { font-size: 18px; font-weight: 650; letter-spacing: -.01em; text-transform: none; color: var(--text); margin: 0; }
+  .hmphead p { color: var(--faint); font-size: 13px; max-width: 70ch; }
+  .hmlegend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--dim); margin-bottom: 14px; }
+  .hmlegend > span, .hmkeys > span { display: inline-flex; align-items: center; gap: 6px; }
+  .home .sw { width: 18px; height: 12px; border-radius: 2px; display: inline-block; }
+  .home .sw.serve { background: var(--h-claude); }
+  .home .sw.ok { background: var(--h-okbar); }
+  .home .sw.bad { background: var(--bad); }
+  .home .sw.dots, .hmseg.s-nofc { background: radial-gradient(circle, var(--line2) 1px, transparent 1.3px) 0 0 / 6px 6px; }
+  .home .sw.gapsw, .hmseg.s-gap { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--h-warn-ink) 45%, transparent) 0 3px, color-mix(in srgb, var(--h-warn-ink) 18%, transparent) 3px 6px); box-shadow: inset 0 0 0 1.5px var(--h-warn-ink); }
+  .home .sw.s-rest, .hmseg.s-rest { background: transparent; box-shadow: inset 0 0 0 1.5px var(--h-rest); }
+  .home .sw.s-off, .hmseg.s-off { background: repeating-linear-gradient(135deg, var(--h-bad-tint) 0 4px, transparent 4px 8px); box-shadow: inset 0 0 0 1.5px var(--bad); }
+  .home .sw.resetsw { width: 8px; height: 8px; margin: 0 5px; transform: rotate(45deg); box-shadow: 0 0 0 1.5px var(--text); border-radius: 1px; }
+  .home .sw.nowsw { width: 2px; height: 16px; border-radius: 1px; background: var(--text); margin: 0 8px; }
+  .home .sw.nowdotsw { width: 11px; height: 11px; border-radius: 50%; margin: 0 4px; background: linear-gradient(90deg, var(--h-claude) 0 33.3%, var(--h-codex) 0 66.6%, var(--h-backend) 0); }
+  .hmsched { --name: 208px; --note: 210px; display: grid; gap: 6px; }
+  .hmsrow { display: grid; grid-template-columns: var(--name) minmax(0, 1fr) var(--note); align-items: center; gap: 14px; }
+  .hmtrack { position: relative; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }
+  .hmday { display: flex; gap: 2px; height: 26px; min-width: 0; }
+  .hmsrow.pool .hmday { height: 30px; }
+  .hmdlabel { font-size: 12px; color: var(--faint); padding-bottom: 3px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+  .hmdlabel b { color: var(--text); font-weight: 600; }
+  .hmghead { margin-top: 10px; display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--dim); }
+  .hmghead .n { font-weight: 400; color: var(--faint); }
+  .hmacct { min-width: 0; }
+  .hmacct b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .hmacct > span { font-size: 12px; color: var(--faint); }
+  .hmsrow.pool .hmacct b { font-weight: 650; }
+  .hmnote { font-size: 12px; color: var(--dim); line-height: 1.35; }
+  .hmnote.bad { color: var(--h-bad-ink); font-weight: 600; }
+  .hmnote.warn { color: var(--h-warn-ink); }
+  .hmseg { border-radius: 3px; min-width: 0; }
+  .hmseg.s-past { background: transparent; flex-shrink: 0 !important; }
+  .hmseg.s-serve { background: var(--h); min-width: 6px; }
+  .hmseg.s-rest, .hmseg.s-off { min-width: 12px; }
+  /* A forecast gap is drawn to scale: a stretched one would claim hours that were never forecast. */
+  .hmseg.s-gap { min-width: 3px; }
+  .hmseg.endreset { position: relative; }
+  .hmseg.endreset::after { content: ""; position: absolute; right: -5px; top: 50%; width: 9px; height: 9px; margin-top: -4.5px; transform: rotate(45deg); background: var(--panel); box-shadow: 0 0 0 1.5px var(--text); border-radius: 1px; z-index: 1; }
+  .hmmark { position: absolute; top: 50%; z-index: 1; pointer-events: none; }
+  .hmmark.reset { width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; transform: rotate(45deg); background: var(--panel); box-shadow: 0 0 0 1.5px var(--text); border-radius: 1px; }
+  .hmmark.now { top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--text); }
+  .hmtrack.head .hmmark.now { top: auto; bottom: -4px; height: 8px; }
+  .hmmark.nowdot { width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--h); box-shadow: 0 0 0 2px var(--panel); z-index: 2; }
+  .hmtrack.h24, .hmhlabels, .hmh24, .hmmnote, .hmlater { display: none; }
+  .hmlower { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px; align-items: stretch; }
+  .hmkeys { display: flex; gap: 16px; font-size: 12px; color: var(--dim); }
+  .hmkeys b { color: var(--text); }
+  .hmchart { display: grid; grid-template-columns: 32px 1fr; gap: 8px; }
+  .hmyaxis { display: flex; flex-direction: column; justify-content: space-between; text-align: right; font-size: 11px; color: var(--faint); padding-bottom: 18px; height: 178px; line-height: 1; }
+  .hmplot { position: relative; height: 178px; }
+  .hmgrid { position: absolute; inset: 0 0 18px; display: flex; flex-direction: column; justify-content: space-between; }
+  .hmgrid i { border-top: 1px solid var(--line); }
+  .hmbars { position: absolute; inset: 0 0 18px; display: grid; gap: 5px; align-items: end; }
+  .hmbar { display: flex; flex-direction: column-reverse; gap: 1px; height: 100%; justify-content: flex-start; }
+  .hmbar i { display: block; border-radius: 2px; background: var(--h-okbar); }
+  .hmbar i.f { background: var(--bad); }
+  .hmxaxis { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; font-size: 11px; color: var(--faint); }
+  .hmevents { list-style: none; margin: 0; padding: 0; display: grid; }
+  .hmevents li { display: grid; grid-template-columns: 44px 10px 1fr; gap: 10px; align-items: baseline; padding: 9px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  .hmevents li:first-child { border-top: 0; padding-top: 2px; }
+  .hmevents li.hmempty { display: block; color: var(--dim); }
+  .hmevents time { color: var(--faint); font-size: 12px; }
+  .hmevents .hmchip { transform: translateY(1px); }
+  .hmevents b { font-weight: 600; overflow-wrap: anywhere; }
+  .hmevents p { color: var(--dim); text-wrap: pretty; overflow-wrap: anywhere; }
+  .hmempty { color: var(--dim); padding: 24px 0; }
+  /* Narrow desktop: notes drop under their tracks so each day keeps a readable label. */
+  @media (min-width: 960px) and (max-width: 1279px) {
+    .hmsched { --name: 168px; gap: 10px; }
+    .hmsrow { grid-template-columns: var(--name) minmax(0, 1fr); row-gap: 4px; }
+    .hmsrow > .hmnote { grid-column: 2; }
+    .hmsrow.top > .hmnote { display: none; }
+    .hmanswers { grid-template-columns: 1fr 1fr; }
+    .hmanswer + .hmanswer { border-left: 0; }
+    .hmanswer:nth-child(even) { border-left: 1px solid var(--line); }
+    .hmanswer:nth-child(n + 3) { border-top: 1px solid var(--line); }
+  }
+  @media (min-width: 960px) and (max-width: 1099px) { .hmlower { grid-template-columns: 1fr; } }
+  @media (max-width: 599px) { .hmanswer .hmkv { display: none; } }
+  /* Phones and tablets: below 960 px eight days have no room for their labels, so a 24-hour track instead. */
+  @media (max-width: 959px) {
+    .home { gap: 16px; }
+    .hmstatus { flex-direction: column; align-items: flex-start; gap: 6px; }
+    .hmstatus h1 { font-size: 23px; }
+    .hmalert { grid-template-columns: 20px 1fr; padding: 12px; }
+    .hmalert .hmbtn { grid-column: 2; justify-self: start; }
+    .hmanswers { grid-template-columns: 1fr 1fr; }
+    .hmanswer { padding: 12px 14px 14px; gap: 4px; }
+    .hmanswer + .hmanswer { border-left: 0; }
+    .hmanswer:nth-child(even) { border-left: 1px solid var(--line); }
+    .hmanswer:nth-child(n + 3) { border-top: 1px solid var(--line); }
+    .hmanswer h2 { font-size: 12px; }
+    .hmvlabel { margin-bottom: 0 !important; font-size: 11px; }
+    .hmverdict { font-size: 18px; }
+    .hmwhy { font-size: 12px; }
+    .hmanswer .hmlong { display: none; }
+    .hmanswer .hmmore { font-size: 12px; padding-top: 6px; }
+    .hmpanel { padding: 14px; }
+    .hmlegend { gap: 6px 12px; }
+    .hmsched { gap: 12px; }
+    .hmsrow { grid-template-columns: 1fr; gap: 4px; }
+    .hmsrow > .hmnote, .hmsrow.top > .hmspacer, .hmsrow.top > .hmnote { display: none; }
+    .hmtrack.d8, .hmd8 { display: none; }
+    .hmtrack.h24 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .hmtrack.h24 .hmday { height: 20px; }
+    .hmsrow.pool .hmtrack.h24 .hmday { height: 24px; }
+    .hmh24 { display: inline; }
+    .hmacctline { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; min-width: 0; }
+    .hmmnote { display: block; font-size: 12px; text-align: right; white-space: nowrap; color: var(--dim); }
+    .hmmnote.bad { color: var(--h-bad-ink); font-weight: 600; }
+    .hmmnote.warn { color: var(--h-warn-ink); }
+    .hmlater { display: block; font-size: 12px; color: var(--faint); margin-top: 2px; }
+    .hmlater.warn, .hmlater.bad { color: var(--h-warn-ink); font-weight: 600; }
+    .hmhlabels { display: flex; justify-content: space-between; font-size: 11px; color: var(--faint); border-bottom: 1px solid var(--line); padding-bottom: 3px; }
+    .hmlower { grid-template-columns: 1fr; }
+    .hmbars { gap: 3px; }
   }
 </style>
 <script>
@@ -5125,37 +5630,41 @@ const PAGE = `<!doctype html>
     <div id="instanceNote" style="display:none"><span id="instanceText"></span> <button id="instanceBack" class="more" type="button">Back to this machine</button></div>
     <div id="caller" style="display:none"><span id="callerText"></span> <button id="changeKey" class="more" type="button">Change key</button></div>
 
-    <section id="page-overview">
-      <div class="ovhero">
-        <div class="ovlead">
-          <h1 id="ovTitle" class="ovtitle"></h1>
-          <p id="ovSub" class="ovsub"></p>
-          <p id="ovRest" class="ovrest"></p>
-          <div id="ovAttention"></div>
-          <div class="ovactions">
-            <button id="ovOpenAccounts" class="ovpill" type="button">Open accounts</button>
-            <button id="ovOpenLogs" class="ovlink" type="button">Inspect logs</button>
+    <section id="page-overview" class="home">
+      <header class="hmstatus">
+        <h1 id="hmHeadline"></h1>
+        <p class="hmmeta"><i id="hmLive" class="hmlive" aria-hidden="true"></i><span id="hmMeta"></span></p>
+      </header>
+      <div id="hmAlert" class="hmalert" role="status" style="display:none">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v4M12 17v.5"/></svg>
+        <p><b id="hmAlertTitle"></b> <span id="hmAlertText"></span></p>
+        <button id="hmAlertBtn" class="hmbtn" type="button"></button>
+      </div>
+      <section id="hmAnswers" class="hmanswers" aria-label="The pool at a glance"></section>
+      <section class="hmpanel" aria-labelledby="hmWeekTitle">
+        <div class="hmphead"><div>
+          <h2 id="hmWeekTitle"><span class="hmd8">The week ahead</span><span class="hmh24">Next 24 hours</span></h2>
+          <p>The pool row is the fleet forecast. Account rows show only what is known now.</p>
+        </div></div>
+        <div id="hmLegend" class="hmlegend" aria-label="Legend"></div>
+        <div id="hmWeek" class="hmsched" role="table" aria-labelledby="hmWeekTitle"></div>
+      </section>
+      <section class="hmlower">
+        <div class="hmpanel">
+          <div class="hmphead">
+            <div><h2 id="hmReqTitle">Requests</h2><p id="hmReqSub"></p></div>
+            <div id="hmReqKeys" class="hmkeys"></div>
           </div>
+          <div id="hmChart"></div>
         </div>
-        <div class="ovcard ovhandled">
-          <div class="ovhtop"><span class="ovlabel">Requests handled</span><span id="ovLive" class="ovlive">Live</span></div>
-          <div id="ovTotal" class="ovbig"></div>
-          <div class="ovwin">Rolling 3h 20m window · 10-minute buckets</div>
-          <div id="ovRatio" class="ovratio"></div>
-          <div id="ovHandled" class="ovlegend"></div>
+        <div class="hmpanel">
+          <div class="hmphead">
+            <div><h2>Recent events</h2></div>
+            <a class="hmmore" href="#logs">Event history<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></a>
+          </div>
+          <ul id="hmEvents" class="hmevents"></ul>
         </div>
-      </div>
-      <div id="ovWave" class="ovwave"></div>
-      <div id="ovTiles" class="ovtiles"></div>
-      <div class="ovgrid">
-        <div class="ovcard ovchart">
-          <h2>Throughput, ten minutes at a time</h2>
-          <div id="ovLegend" class="ovlegend"></div>
-          <div id="ovChart"></div>
-          <details id="ovTableWrap" class="ovtable"><summary>Data table</summary><table id="ovTable"></table></details>
-        </div>
-        <div id="ovFleet" class="ovcard ovfleet"></div>
-      </div>
+      </section>
     </section>
 
     <section id="page-quota" style="display:none">
@@ -7531,7 +8040,8 @@ ${SHARED_HELPERS}
       page.appendChild(el('div', p.severity, p.text));
     });
     if (!list.length) page.appendChild(el('p', 'sub', 'Nothing needs attention.'));
-    wrap.style.display = list.length && currentPage !== 'problems' ? 'block' : 'none';
+    // Home says the same in its own alert and Problems card.
+    wrap.style.display = list.length && currentPage !== 'problems' && currentPage !== 'overview' ? 'block' : 'none';
     setCount('problems', list.length, true);
   }
 
@@ -7677,13 +8187,17 @@ ${SHARED_HELPERS}
       .finally(function () { logsInFlight = false; if (again) pollLogs(); });
   }
 
+  // The pages that draw from the event log without being the Logs page:
+  // Accounts for its request strips, Home for its recent events. A 403 there
+  // leaves them without it rather than asking for another key.
   function drawsRequestStrips(key) {
-    return key === 'accounts';
+    return key === 'accounts' || key === 'overview';
   }
 
   function renderLogEvents() {
     if (currentPage === 'logs') { if (logFrozen) renderLogFoot(); else renderLogs(); }
     else if (currentPage === 'accounts' && lastStatus) renderAccountsPage(lastStatus);
+    else if (currentPage === 'overview') renderHomeEvents();
   }
 
   function stripEl(st) {
@@ -7703,127 +8217,8 @@ ${SHARED_HELPERS}
     return pct;
   }
 
-  function renderOverview(s) {
-    var now = Date.now();
-    var fleet = overviewFleet(s, now);
-    var buckets = s.traffic && Array.isArray(s.traffic.buckets) ? s.traffic.buckets : null;
-    var bucketMs = (s.traffic && s.traffic.bucketMs) || 10 * 60 * 1000;
-    var sc = trafficScale(buckets);
-    renderOverviewHead(fleet, sc, now);
-    renderOverviewHandled(buckets, sc);
-    renderOverviewWave(buckets, sc, bucketMs);
-    renderOverviewTiles(s, fleet, buckets, sc);
-    renderOverviewChart(buckets, sc, bucketMs);
-    renderOverviewFleet(fleet, now);
-  }
-
-  var ovReachable = true;
-
-  function renderOverviewMeta() {
-    var server = (lastStatus && lastStatus.server) || {};
-    var parts = [];
-    if (server.version) parts.push('v' + server.version);
-    parts.push(ovReachable ? 'Connected' : 'Not reachable');
-    if (ovReachable && server.uptimeSeconds != null) parts.push('up ' + fmtUntil(server.uptimeSeconds));
-    document.getElementById('ovSub').textContent = parts.join(' · ');
-    var live = document.getElementById('ovLive');
-    live.className = ovReachable ? 'ovlive' : 'ovlive off';
-    live.textContent = ovReachable ? 'Live' : 'Offline';
-  }
-
-  function renderOverviewHead(fleet, sc, now) {
-    var h = overviewHeadline(fleet, sc.rate);
-    var title = document.getElementById('ovTitle');
-    title.className = 'ovtitle tone-' + h.tone;
-    title.textContent = h.text;
-    title.appendChild(el('span', 'ovdot', '.'));
-    renderOverviewMeta();
-    document.getElementById('ovRest').textContent = restingText(fleet, now);
-    var box = document.getElementById('ovAttention');
-    box.textContent = '';
-    fleet.billing.forEach(function (name) {
-      box.appendChild(el('p', 'ovattn', name + ' is past its plan and serving on extra usage, which is billed.'));
-    });
-  }
-
-  function ovKey(cls, label, value) {
-    var k = el('span');
-    k.appendChild(el('span', 'ovkey ' + cls));
-    k.appendChild(el('span', '', label + ' '));
-    k.appendChild(el('b', '', String(value)));
-    return k;
-  }
-
-  function ovLegend(id, buckets, sc) {
-    var legend = document.getElementById(id);
-    legend.textContent = '';
-    if (!buckets) return;
-    legend.appendChild(ovKey('ok', 'Succeeded', sc.ok));
-    legend.appendChild(ovKey('bad', 'Failed', sc.failed));
-  }
-
-  function renderOverviewHandled(buckets, sc) {
-    var total = sc.ok + sc.failed;
-    document.getElementById('ovTotal').textContent = buckets ? total.toLocaleString() : '—';
-    var ratio = document.getElementById('ovRatio');
-    ratio.textContent = '';
-    ratio.setAttribute('role', 'img');
-    ratio.setAttribute('aria-label', sc.rate == null ? 'No requests' : (sc.rate * 100).toFixed(1) + '% succeeded');
-    if (!total) ratio.appendChild(el('i', 'none'));
-    [['ok', sc.ok], ['bad', sc.failed]].forEach(function (seg) {
-      if (!seg[1]) return;
-      var i = el('i', seg[0]);
-      i.style.flex = String(seg[1]);
-      ratio.appendChild(i);
-    });
-    ovLegend('ovHandled', buckets, sc);
-  }
-
   function ovClock(ms) {
     return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }
-
-  function ovSlotTip(b, bucketMs) {
-    return function (e) {
-      showInsightsTip(e, ovClock(b.at) + '–' + ovClock(b.at + bucketMs), [
-        { label: 'Succeeded', value: String(b.ok), color: 'var(--ok)' },
-        { label: 'Failed', value: String(b.failed), color: 'var(--bad)' },
-      ]);
-    };
-  }
-
-  function renderOverviewWave(buckets, sc, bucketMs) {
-    var box = document.getElementById('ovWave');
-    box.textContent = '';
-    var n = sc.bars.length;
-    box.style.display = buckets && n > 1 ? '' : 'none';
-    if (!buckets || n < 2) return;
-    var W = 1000, H = 100;
-    var p = wavePath(sc.bars.map(function (b) { return b.total; }), W, H, 10);
-    var svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, preserveAspectRatio: 'none', role: 'img',
-      'aria-label': 'Requests per ten minutes over the last 3h 20m, ' + sc.bars[n - 1].total + ' in the latest. The chart below lists each slot.' }, box);
-    var defs = svgEl('defs', {}, svg);
-    svgEl('path', { d: p.area, fill: gradient(defs, 'var(--ok)', 0.2, 0) }, svg);
-    paint(svgEl('path', { d: p.line, fill: 'none', 'stroke-width': 2, 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke' }, svg), null, 'var(--ok)');
-    var cross = paint(svgEl('line', { y1: 0, y2: H, 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke', visibility: 'hidden' }, svg), null, 'var(--line2)');
-    var step = W / (n - 1);
-    sc.bars.forEach(function (b, i) {
-      var hit = svgEl('rect', { x: Math.max(0, (i - 0.5) * step), y: 0, width: i === 0 || i === n - 1 ? step / 2 : step, height: H, fill: 'transparent' }, svg);
-      var tip = ovSlotTip(b, bucketMs);
-      var show = function (e) {
-        cross.setAttribute('x1', String(i * step));
-        cross.setAttribute('x2', String(i * step));
-        cross.setAttribute('visibility', 'visible');
-        tip(e);
-      };
-      hit.addEventListener('mousemove', show);
-      hit.addEventListener('click', show);
-      hit.addEventListener('mouseleave', function () { cross.setAttribute('visibility', 'hidden'); hideInsightsTip(); });
-    });
-    var dot = el('i', 'ovwdot');
-    dot.setAttribute('aria-hidden', 'true');
-    dot.style.top = (p.end.y / H * 100) + '%';
-    box.appendChild(dot);
   }
 
   function ovTile(name, value, unit, note, tone, fill) {
@@ -7846,139 +8241,384 @@ ${SHARED_HELPERS}
     return bar;
   }
 
-  function renderOverviewTiles(s, fleet, buckets, sc) {
-    var box = document.getElementById('ovTiles');
-    box.textContent = '';
-    var rate = sc.rate;
-    var rateTone = rate == null ? '' : rate >= 0.95 ? 'ok' : rate >= 0.8 ? 'warn' : 'bad';
-    box.appendChild(buckets
-      ? ovTile('Success rate', rate == null ? '—' : (rate * 100).toFixed(1), rate == null ? '' : '%',
-        rate == null ? 'no requests in 3h 20m' : sc.failed + ' failed in 3h 20m', rateTone, rate)
-      : ovTile('Success rate', '—', '', 'not counted by this version', '', null));
-    var resting = fleet.total - fleet.serving;
-    var servingTone = !fleet.serving ? 'bad' : fleet.uncovered.length ? 'warn' : 'ok';
-    box.appendChild(ovTile('Accounts serving', String(fleet.serving), ' of ' + fleet.total,
-      resting ? resting + ' resting' : 'none resting', servingTone, fleet.total ? fleet.serving / fleet.total : null));
-    var sessions = s.sessions || {};
-    box.appendChild(ovTile('Active conversations', String(Number(sessions.active) || 0), '', (Number(sessions.known) || 0) + ' known', '', null));
-    var w = fleet.weekly;
-    var wTone = w ? meterTone(1 - w.left) : '';
-    box.appendChild(w
-      ? ovTile('Weekly room left', String(Math.round(w.left * 100)), '%', 'across ' + w.count + ' serving ' + (w.count === 1 ? 'account' : 'accounts'), wTone, w.left)
-      : ovTile('Weekly room left', '—', '', 'no weekly readings yet', '', null));
+  // ---- Home ----------------------------------------------------------------
+  // The page the dashboard opens on: the headline, the one alert, four answer
+  // cards, the week ahead, the requests chart and the newest events. It reads
+  // status, the event log and the 7-day usage history, all from this proxy.
+  // OpenRouter figures appear only once the OpenRouter tab has read them.
+  var hmReachable = true;
+  var hmAlertNow = null;
+  var hmIns = { data: null, at: 0, inFlight: false };
+  var HOME_INSIGHTS_MS = 60 * 1000;
+
+  function renderHome(s) {
+    var now = Date.now();
+    var groups = homeGroups(s, now);
+    var buckets = s.traffic && Array.isArray(s.traffic.buckets) ? s.traffic.buckets : null;
+    var bucketMs = (s.traffic && s.traffic.bucketMs) || 10 * 60 * 1000;
+    var sc = trafficScale(buckets);
+    var span = homeSpan(buckets ? buckets.length * bucketMs : 0);
+    document.getElementById('hmHeadline').textContent = homeHeadline(s, groups, sc.rate, now);
+    renderHomeMeta();
+    renderHomeAlert(homeAlert(s, callerCan(s.caller, '/teamclaude/login/start')));
+    renderHomeAnswers(s, groups, sc, span, now);
+    renderHomeWeek(s, groups, now);
+    renderHomeChart(buckets, sc, bucketMs, span);
+    renderHomeEvents();
   }
 
-  function renderOverviewChart(buckets, sc, bucketMs) {
-    ovLegend('ovLegend', buckets, sc);
-    var box = document.getElementById('ovChart');
+  // "3 h 20 m", the traffic window as the cards and the chart title say it.
+  function homeSpan(ms) {
+    var m = Math.round(ms / 60000);
+    var h = Math.floor(m / 60);
+    return (h ? h + ' h' : '') + (h && m % 60 ? ' ' : '') + (m % 60 || !h ? (m % 60) + ' m' : '');
+  }
+
+  function renderHomeMeta() {
+    document.getElementById('hmLive').className = hmReachable ? 'hmlive' : 'hmlive off';
+    var n = lastStatus ? (lastStatus.accounts || []).length : 0;
+    document.getElementById('hmMeta').textContent = hmReachable
+      ? 'Live · updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' · ' + n + (n === 1 ? ' account' : ' accounts')
+      : 'Not reachable';
+  }
+
+  function renderHomeAlert(alert) {
+    hmAlertNow = alert;
+    var box = document.getElementById('hmAlert');
+    box.style.display = alert ? '' : 'none';
+    if (!alert) return;
+    document.getElementById('hmAlertTitle').textContent = alert.title;
+    document.getElementById('hmAlertText').textContent = alert.text;
+    var btn = document.getElementById('hmAlertBtn');
+    btn.textContent = alert.signIn ? alert.action : alert.href === '#accounts' ? 'Open Accounts' : alert.action;
+  }
+
+  function hmMore(text) {
+    var a = el('span', 'hmmore', text);
+    svgEl('path', { d: 'M9 6l6 6-6 6' }, svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, a));
+    return a;
+  }
+
+  // Each card is a link to the page that says more.
+  function hmAnswer(title, href) {
+    var a = el('a', 'hmanswer');
+    a.href = href;
+    a.appendChild(el('h2', '', title));
+    return a;
+  }
+
+  function hmKv(rows, total) {
+    var kv = el('div', 'hmkv');
+    rows.forEach(function (r) {
+      kv.appendChild(el('span', r.cls || '', r.label));
+      kv.appendChild(el('b', r.cls || '', r.value));
+    });
+    if (total) {
+      kv.appendChild(el('span', 'tot', total[0]));
+      kv.appendChild(el('b', 'tot', total[1]));
+    }
+    return kv;
+  }
+
+  function renderHomeAnswers(s, groups, sc, span, now) {
+    var box = document.getElementById('hmAnswers');
     box.textContent = '';
-    document.getElementById('ovTableWrap').style.display = buckets && !sc.empty ? '' : 'none';
+    var run = homeRunout(s, groups, now);
+    var c1 = hmAnswer('Will I run out?', '#quota');
+    c1.appendChild(el('p', 'hmvlabel', run.label));
+    c1.appendChild(el('p', 'hmverdict ' + run.tone, run.verdict));
+    if (run.why) c1.appendChild(el('p', 'hmwhy', run.why));
+    var seats = el('div', 'hmkv hmlong');
+    run.rows.forEach(function (r) {
+      var who = el('span', 'hmwho');
+      who.appendChild(el('i', 'hmchip ' + r.tone));
+      who.appendChild(el('span', '', r.text));
+      seats.appendChild(who);
+      var row = el('span', 'hmseats');
+      row.setAttribute('aria-hidden', 'true');
+      r.seats.forEach(function (st) { row.appendChild(el('i', st === 'serving' ? 'on ' + r.tone : st === 'off' ? 'off' : '')); });
+      seats.appendChild(row);
+    });
+    c1.appendChild(seats);
+    c1.appendChild(hmMore('Accounts and limits'));
+    box.appendChild(c1);
+
+    var broke = homeBroken(s, sc, span);
+    var c2 = hmAnswer('Is anything broken?', broke.link.href);
+    c2.appendChild(el('p', 'hmverdict ' + broke.tone, broke.verdict));
+    var why = el('p', 'hmwhy', broke.why);
+    why.appendChild(el('span', 'hmlong', ' ' + broke.more));
+    c2.appendChild(why);
+    c2.appendChild(hmKv(broke.rows.map(function (r) { return { label: r[0], value: r[1] }; })));
+    c2.appendChild(hmMore(broke.link.text));
+    box.appendChild(c2);
+
+    var use = homeUsage(s);
+    var c3 = hmAnswer("What's using it?", '#clients');
+    c3.appendChild(el('p', 'hmverdict', use.verdict));
+    c3.appendChild(el('p', 'hmwhy', use.why));
+    c3.appendChild(hmKv(use.rows.map(function (r) { return { label: r[0], value: r[1] }; }), use.total));
+    c3.appendChild(hmMore('Sessions and clients'));
+    box.appendChild(c3);
+
+    var cost = homeCost(s, orState.data, hmIns.data, now);
+    var c4 = hmAnswer("What's it costing?", '#spend');
+    if (cost.label) c4.appendChild(el('p', 'hmvlabel', cost.label));
+    c4.appendChild(el('p', 'hmverdict', cost.verdict));
+    if (cost.why) c4.appendChild(el('p', 'hmwhy', cost.why));
+    c4.appendChild(hmKv(cost.rows.map(function (r) { return { label: r.label, value: r.value, cls: r.est ? 'est' : '' }; })));
+    c4.appendChild(hmMore('Spend'));
+    box.appendChild(c4);
+  }
+
+  // The week ahead: eight local days from today's midnight, or on phones and
+  // tablets the next 24 hours. Each row is runs of one state between its
+  // span changes; a reset sits at its exact time.
+  var HM_WORDS = { past: 'past', serve: 'has room', nofc: 'not forecast', rest: 'out until reset', off: 'needs you: signed out', gap: 'Claude out of room, forecast' };
+  var HM_LEGEND = [
+    { cls: 'sw nowdotsw', text: 'Has room now' },
+    { cls: 'sw serve', text: 'Claude has room, forecast' },
+    { cls: 'sw gapsw', text: 'Claude out of room, forecast', d8: true },
+    { cls: 'sw dots', text: 'Not forecast' },
+    { cls: 'sw s-rest', text: 'Out until reset' },
+    { cls: 'sw s-off', text: 'Needs you' },
+    { cls: 'sw resetsw', text: 'Limit resets' },
+  ];
+
+  function hmStateAt(row, t, now) {
+    if (t < now) return 'past';
+    var st = 'nofc';
+    row.spans.forEach(function (x) { if (t >= x[0]) st = x[1]; });
+    return st;
+  }
+
+  function hmRuns(row, from, to, now) {
+    var cuts = [from, to];
+    if (now > from && now < to) cuts.push(now);
+    row.spans.forEach(function (x) { if (x[0] > from && x[0] < to) cuts.push(x[0]); });
+    cuts.sort(function (a, b) { return a - b; });
+    var out = [];
+    for (var i = 0; i + 1 < cuts.length; i++) {
+      var len = cuts[i + 1] - cuts[i];
+      if (len <= 0) continue;
+      var st = hmStateAt(row, (cuts[i] + cuts[i + 1]) / 2, now);
+      var last = out[out.length - 1];
+      if (last && last.st === st) last.len += len; else out.push({ st: st, from: cuts[i], len: len });
+    }
+    out.forEach(function (r) {
+      r.endReset = r.st !== 'nofc' && row.resets.some(function (t) { return Math.abs(t - (r.from + r.len)) < 60000; });
+    });
+    return out;
+  }
+
+  function hmBlock(row, tone, from, to, now, roomy) {
+    var d = el('div', 'hmday');
+    hmRuns(row, from, to, now).forEach(function (r) {
+      var seg = el('i', 'hmseg s-' + r.st + ' ' + tone + (r.endReset && (roomy || r.from + r.len - now >= 3 * 3600000) ? ' endreset' : ''));
+      seg.style.flex = r.st === 'past' ? '0 0 calc(' + (r.len / (to - from) * 100) + '% - 2px)' : r.len + ' 1 0';
+      seg.title = homeWhen(r.from, now) + '–' + homeWhen(r.from + r.len, now) + ': ' + HM_WORDS[r.st];
+      d.appendChild(seg);
+    });
+    return d;
+  }
+
+  // A marker at an exact time on a track of cols columns, gap px apart.
+  function hmMarker(track, kind, t, start, cols, spanMs, gap, tone) {
+    var rel = (t - start) / spanMs;
+    if (rel < 0 || rel > 1) return;
+    var gaps = Math.min(cols - 1, Math.floor(rel * cols));
+    var m = el('i', 'hmmark ' + kind + (tone ? ' ' + tone : ''));
+    m.style.left = 'calc((100% - ' + ((cols - 1) * gap) + 'px) * ' + rel + ' + ' + (gap * gaps) + 'px)';
+    m.setAttribute('aria-hidden', 'true');
+    track.appendChild(m);
+  }
+
+  function hmTracks(row, tone, start, now) {
+    var DAY = 86400000;
+    var box = el('div');
+    box.setAttribute('role', 'cell');
+    box.setAttribute('aria-label', row.name + ': ' + row.note);
+    var tied = hmRuns(row, start, start + 8 * DAY, now).filter(function (r) { return r.endReset; }).map(function (r) { return r.from + r.len; });
+    var loose = row.resets.filter(function (t) { return !tied.some(function (x) { return Math.abs(x - t) < 60000; }); });
+    var t8 = el('div', 'hmtrack d8');
+    for (var d = 0; d < 8; d++) t8.appendChild(hmBlock(row, tone, start + d * DAY, start + (d + 1) * DAY, now, false));
+    // Within 3 hours of now a diamond would sit on the now mark; the note gives the time.
+    loose.filter(function (t) { return t - now >= 3 * 3600000; }).forEach(function (t) { hmMarker(t8, 'reset', t, start, 8, 8 * DAY, 6); });
+    hmMarker(t8, 'now', now, start, 8, 8 * DAY, 6);
+    if (row.nowDot) hmMarker(t8, 'nowdot', now, start, 8, 8 * DAY, 6, tone);
+    box.appendChild(t8);
+    var t24 = el('div', 'hmtrack h24');
+    t24.appendChild(hmBlock(row, tone, now, now + DAY, now, true));
+    loose.forEach(function (t) { hmMarker(t24, 'reset', t, now, 1, DAY, 0); });
+    if (row.nowDot) hmMarker(t24, 'nowdot', now, now, 1, DAY, 0, tone);
+    box.appendChild(t24);
+    if (row.later) box.appendChild(el('span', 'hmlater' + (row.pool && row.tone ? ' ' + row.tone : ''), row.later));
+    return box;
+  }
+
+  function hmRow(row, tone) {
+    var r = el('div', 'hmsrow' + (row.pool ? ' pool' : ''));
+    r.setAttribute('role', 'row');
+    var acct = el('div', 'hmacct');
+    acct.setAttribute('role', 'rowheader');
+    var line = el('div', 'hmacctline');
+    var name = el('b', '', row.name);
+    name.title = row.name;
+    line.appendChild(name);
+    line.appendChild(el('span', 'hmmnote ' + (row.pool ? '' : row.tone), row.short));
+    acct.appendChild(line);
+    if (row.plan) acct.appendChild(el('span', '', row.plan));
+    r.appendChild(acct);
+    return r;
+  }
+
+  function renderHomeWeek(s, groups, now) {
+    var DAY = 86400000;
+    var midnight = new Date(now);
+    midnight.setHours(0, 0, 0, 0);
+    var start = midnight.getTime();
+    var legend = document.getElementById('hmLegend');
+    legend.textContent = '';
+    HM_LEGEND.concat([{ cls: 'sw nowsw', text: 'Now, ' + homeWhen(now, now - DAY), d8: true }]).forEach(function (k) {
+      var item = el('span', k.d8 ? 'hmd8' : '');
+      item.appendChild(el('i', k.cls));
+      item.appendChild(el('span', '', k.text));
+      legend.appendChild(item);
+    });
+    var box = document.getElementById('hmWeek');
+    box.textContent = '';
+    if (!groups.length) { box.appendChild(el('p', 'hmempty', 'No enabled accounts.')); return; }
+    var top = el('div', 'hmsrow top');
+    top.appendChild(el('div', 'hmspacer'));
+    var head = el('div');
+    var dh = el('div', 'hmtrack head d8');
+    for (var d = 0; d < 8; d++) {
+      var day = new Date(start + d * DAY + 12 * 3600000);
+      var lab = el('div', 'hmdlabel');
+      lab.appendChild(el('b', '', ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day.getDay()]));
+      lab.appendChild(el('span', '', ' ' + day.getDate()));
+      dh.appendChild(lab);
+    }
+    hmMarker(dh, 'now', now, start, 8, 8 * DAY, 6);
+    head.appendChild(dh);
+    var hl = el('div', 'hmhlabels');
+    // The day is named once, on the first label past midnight.
+    var lastDay = new Date(now).getDate();
+    hl.appendChild(el('span', '', 'Now'));
+    [6, 12, 18, 24].forEach(function (h) {
+      var t = now + h * 3600000;
+      var d = new Date(t).getDate();
+      hl.appendChild(el('span', '', d !== lastDay ? homeWhen(t, now) : homeClock(t)));
+      lastDay = d;
+    });
+    head.appendChild(hl);
+    top.appendChild(head);
+    top.appendChild(el('div', 'hmnote'));
+    box.appendChild(top);
+    groups.forEach(function (g) {
+      var gh = el('div', 'hmghead');
+      gh.appendChild(el('i', 'hmchip ' + g.tone));
+      gh.appendChild(el('span', '', g.label + ' '));
+      gh.appendChild(el('span', 'n', g.accounts.length + (g.accounts.length === 1 ? ' account' : ' accounts')));
+      box.appendChild(gh);
+      var rows = g.accounts.map(function (x) { return homeAccountRow(x, now); });
+      if (g.key === 'anthropic') rows.unshift(homePoolRow(s, now));
+      rows.forEach(function (row) {
+        var r = hmRow(row, g.tone);
+        r.appendChild(hmTracks(row, g.tone, start, now));
+        r.appendChild(el('div', 'hmnote ' + row.tone, row.note));
+        box.appendChild(r);
+      });
+    });
+  }
+
+  // Requests per ten minutes, succeeded under failed, as in the approved mockup.
+  function renderHomeChart(buckets, sc, bucketMs, span) {
+    document.getElementById('hmReqTitle').textContent = 'Requests, last ' + span;
+    var keys = document.getElementById('hmReqKeys');
+    keys.textContent = '';
+    var box = document.getElementById('hmChart');
+    box.textContent = '';
     if (!buckets || sc.empty) {
-      box.appendChild(el('p', 'ovempty', buckets ? 'No requests in the last 3h 20m.' : 'This instance runs a version that does not count its requests over time.'));
+      document.getElementById('hmReqSub').textContent = '';
+      box.appendChild(el('p', 'hmempty', buckets ? 'No requests in the last ' + span + '.' : 'This instance runs a version that does not count its requests over time.'));
       return;
     }
-    var W = 1000, H = 176, padT = 22, GAP = 2, MIN_BAR = 2;
-    var y = function (v) { return padT + (1 - v / sc.top) * (H - padT); };
-    var plot = el('div', 'ovplot');
-    var svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, preserveAspectRatio: 'none', role: 'img',
-      'aria-label': 'Requests every ten minutes over the last 3h 20m: ' + sc.ok + ' succeeded, ' + sc.failed + ' failed. The data table below lists each slot.' }, plot);
-    var pat = svgEl('pattern', { id: 'ovhatch', width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, svgEl('defs', {}, svg));
-    paint(svgEl('rect', { width: 6, height: 6 }, pat), 'var(--bad)');
-    svgEl('rect', { width: 2, height: 6, fill: 'rgba(0,0,0,.35)' }, pat);
-    sc.ticks.forEach(function (v) {
-      paint(svgEl('line', { x1: 0, x2: W, y1: y(v), y2: y(v), 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' }, svg), null, 'var(--line)');
-      var lab = el('span', 'ovy', String(v));
-      lab.style.top = (y(v) / H * 100) + '%';
-      plot.appendChild(lab);
+    [['ok', 'Succeeded', sc.ok], ['bad', 'Failed', sc.failed]].forEach(function (k) {
+      var item = el('span');
+      item.appendChild(el('i', 'sw ' + k[0]));
+      item.appendChild(el('span', '', k[1] + ' '));
+      item.appendChild(el('b', '', k[2].toLocaleString('en-US')));
+      keys.appendChild(item);
     });
-    var n = sc.bars.length, slot = W / n, bw = Math.min(28, slot * 0.56);
-    var xPct = function (i) { return ((i + 0.5) * slot / W * 100) + '%'; };
-    sc.bars.forEach(function (b, i) {
-      var x = i * slot + (slot - bw) / 2;
-      if (b.ok) paint(svgEl('rect', { x: x, y: y(b.ok), width: bw, height: y(0) - y(b.ok), rx: 3 }, svg), 'var(--ok)');
-      if (b.failed) svgEl('rect', { x: x, y: y(b.total), width: bw, height: Math.max(MIN_BAR, y(b.ok) - y(b.total) - (b.ok ? GAP : 0)), rx: 3, fill: 'url(#ovhatch)' }, svg);
-      var hit = svgEl('rect', { x: i * slot, y: 0, width: slot, height: H, fill: 'transparent' }, svg);
-      var show = ovSlotTip(b, bucketMs);
-      hit.addEventListener('mousemove', show);
-      hit.addEventListener('click', show);
-      hit.addEventListener('mouseleave', hideInsightsTip);
-    });
-    var pk = sc.bars[sc.peak];
-    var peak = el('span', 'ovpeak', String(pk.total));
-    peak.style.left = xPct(sc.peak);
-    peak.style.top = (y(pk.total) / H * 100) + '%';
-    plot.appendChild(peak);
-    box.appendChild(plot);
-    var xs = el('div', 'ovx');
-    xs.appendChild(el('span', 'first', ovClock(sc.bars[0].at)));
-    var mid = el('span', '', ovClock(sc.bars[Math.floor((n - 1) / 2)].at));
-    mid.style.left = xPct(Math.floor((n - 1) / 2));
-    xs.appendChild(mid);
-    xs.appendChild(el('span', 'last', ovClock(sc.bars[n - 1].at)));
-    box.appendChild(xs);
-    var table = document.getElementById('ovTable');
-    table.textContent = '';
-    var hr = el('tr');
-    ['Time', 'Succeeded', 'Failed'].forEach(function (h) { hr.appendChild(el('th', '', h)); });
-    table.appendChild(hr);
+    var minutes = Math.round(bucketMs / 60000);
+    document.getElementById('hmReqSub').textContent = (minutes === 10 ? 'Ten' : minutes) + ' minutes per bar. Busiest at ' + homeClock(sc.bars[sc.peak].at) + '.';
+    var chart = el('div', 'hmchart');
+    var yaxis = el('div', 'hmyaxis');
+    sc.ticks.slice().reverse().forEach(function (v) { yaxis.appendChild(el('span', '', String(v))); });
+    chart.appendChild(yaxis);
+    var plot = el('div', 'hmplot');
+    var grid = el('div', 'hmgrid');
+    sc.ticks.forEach(function () { grid.appendChild(el('i')); });
+    plot.appendChild(grid);
+    var bars = el('div', 'hmbars');
+    bars.style.gridTemplateColumns = 'repeat(' + sc.bars.length + ', 1fr)';
+    bars.setAttribute('role', 'img');
+    bars.setAttribute('aria-label', 'Requests per ' + minutes + ' minutes since ' + homeClock(sc.bars[0].at) + ': ' + sc.ok + ' succeeded, ' + sc.failed + ' failed. Busiest slot ' + homeClock(sc.bars[sc.peak].at) + ' with ' + sc.bars[sc.peak].total + '.');
     sc.bars.forEach(function (b) {
-      var tr = el('tr');
-      [ovClock(b.at) + '–' + ovClock(b.at + bucketMs), b.ok, b.failed].forEach(function (c) { tr.appendChild(el('td', '', String(c))); });
-      table.appendChild(tr);
+      var col = el('div', 'hmbar');
+      col.title = homeClock(b.at) + '–' + homeClock(b.at + bucketMs) + ': ' + b.ok + ' succeeded, ' + b.failed + ' failed';
+      if (b.ok) { var ok = el('i'); ok.style.height = (b.ok / sc.top * 100) + '%'; col.appendChild(ok); }
+      if (b.failed) { var f = el('i', 'f'); f.style.height = 'max(3px, ' + (b.failed / sc.top * 100) + '%)'; col.appendChild(f); }
+      bars.appendChild(col);
+    });
+    plot.appendChild(bars);
+    var x = el('div', 'hmxaxis');
+    x.appendChild(el('span', '', homeClock(sc.bars[0].at)));
+    x.appendChild(el('span', '', homeClock(sc.bars[Math.floor((sc.bars.length - 1) / 2)].at)));
+    x.appendChild(el('span', '', 'Now'));
+    plot.appendChild(x);
+    chart.appendChild(plot);
+    box.appendChild(chart);
+  }
+
+  function renderHomeEvents() {
+    var list = document.getElementById('hmEvents');
+    list.textContent = '';
+    var events = homeEvents(logState.events, 4);
+    if (!events.length) {
+      list.appendChild(el('li', 'hmempty', logsRead ? 'No account events yet.' : logError ? 'The event log could not be read.' : 'Reading the event log…'));
+      return;
+    }
+    events.forEach(function (e) {
+      var li = el('li');
+      var at = parseTs(e.at);
+      li.appendChild(el('time', '', isNaN(at) ? '' : homeClock(at)));
+      li.appendChild(el('i', 'hmchip ' + providerTone(e.provider === 'anthropic' || !e.provider ? 'anthropic' : e.provider)));
+      var body = el('div');
+      body.appendChild(el('b', '', e.message || String(e.type || e.kind || '')));
+      if (e.reason) body.appendChild(el('p', '', e.reason));
+      li.appendChild(body);
+      list.appendChild(li);
     });
   }
 
-  var FLEET_STATES = [{ key: 'serving', label: 'serving' }, { key: 'routing', label: 'routing now' }, { key: 'resting', label: 'resting' }];
-
-  function renderOverviewFleet(fleet, now) {
-    var box = document.getElementById('ovFleet');
-    box.textContent = '';
-    var head = el('div', 'ovfhead');
-    head.appendChild(el('h2', '', 'Fleet'));
-    head.appendChild(el('span', 'ovfcount', fleet.serving + ' of ' + fleet.total + ' serving'));
-    box.appendChild(head);
-    if (!fleet.total) { box.appendChild(el('p', 'ovnote', 'No enabled accounts.')); return; }
-    var groups = el('div', 'ovgroups');
-    fleet.groups.forEach(function (g) {
-      var row = el('div', 'ovgroup');
-      row.appendChild(el('span', 'ovbadge ' + g.tone, g.label));
-      var cells = el('div', 'ovcells');
-      cells.setAttribute('role', 'group');
-      cells.setAttribute('aria-label', g.label + ' accounts');
-      g.accounts.forEach(function (a) {
-        var c = el('span', 'ovcell ' + a.state);
-        var word = FLEET_STATES.filter(function (st) { return st.key === a.state; })[0].label;
-        var label = a.name + ', ' + word + (a.backAt != null ? ', back in ' + fmtUntil((a.backAt - now) / 1000) : '');
-        c.setAttribute('role', 'img');
-        c.setAttribute('aria-label', label);
-        c.title = label;
-        cells.appendChild(c);
-      });
-      row.appendChild(cells);
-      groups.appendChild(row);
-    });
-    box.appendChild(groups);
-    var key = el('div', 'ovfkey');
-    FLEET_STATES.forEach(function (st) {
-      var k = el('span');
-      k.appendChild(el('span', 'ovcell ' + st.key)).setAttribute('aria-hidden', 'true');
-      k.appendChild(el('span', '', st.label));
-      key.appendChild(k);
-    });
-    box.appendChild(key);
-    if (!fleet.backNext.length) return;
-    var next = el('div', 'ovnext');
-    next.appendChild(el('h3', 'ovlabel', 'Back next'));
-    fleet.backNext.forEach(function (b) {
-      var row = el('div', 'ovnrow');
-      var name = el('span', '', b.name);
-      name.title = b.name;
-      row.appendChild(name);
-      row.appendChild(el('span', '', 'in ' + fmtUntil((b.backAt - now) / 1000)));
-      next.appendChild(row);
-    });
-    box.appendChild(next);
+  // The 7-day usage history behind the cost card's estimated API value: read
+  // from this proxy while Home is open, at most once a minute.
+  function pollHomeInsights() {
+    if (hmIns.inFlight || (peer && !peerChecked) || Date.now() - hmIns.at < HOME_INSIGHTS_MS) return;
+    hmIns.at = Date.now();
+    hmIns.inFlight = true;
+    fetchInsights('7d', 'local')
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (d) {
+        if (d) hmIns.data = d;
+        if (d && currentPage === 'overview' && lastStatus) renderHome(lastStatus);
+      })
+      .catch(function () { /* the card leaves the estimate out */ })
+      .finally(function () { hmIns.inFlight = false; });
   }
+
 
   // ---- Insights page -------------------------------------------------------
   // Fetched only while the page is open, like the log, and then at most once a
@@ -9492,7 +10132,9 @@ ${SHARED_HELPERS}
     var probeBtn = document.getElementById('probe');
     probeBtn.textContent = probe.running ? 'Probe running…' : 'Probe quotas';
     probeBtn.disabled = !!probe.running;
-    renderOverview(s);
+    // Home is drawn only while open: its week grid is the largest thing the
+    // page builds, and showPage draws it on the way in.
+    if (currentPage === 'overview') renderHome(s);
     renderQuota(s);
     renderAccountsPage(s);
     renderProblems(s);
@@ -10169,8 +10811,8 @@ ${SHARED_HELPERS}
         var err = document.getElementById('err');
         err.style.display = 'block';
         err.textContent = 'Cannot reach the proxy: ' + e.message;
-        ovReachable = false;
-        renderOverviewMeta();
+        hmReachable = false;
+        renderHomeMeta();
         if (document.getElementById('keybox').style.display !== 'block') document.getElementById('app').style.display = '';
         return false;
       });
@@ -10243,9 +10885,10 @@ ${SHARED_HELPERS}
         document.getElementById('keybox').style.display = 'none';
         document.getElementById('app').style.display = '';
         document.getElementById('err').style.display = 'none';
-        ovReachable = true;
+        hmReachable = true;
         render(s);
         if (currentPage === 'logs' || (drawsRequestStrips(currentPage) && !logsRefused)) pollLogs();
+        if (currentPage === 'overview') pollHomeInsights();
         if (currentPage === 'insights') {
           if (ins.data && ins.drawn !== insightsDrawnKey()) renderInsights();
           else insightsStamp();
@@ -10257,8 +10900,8 @@ ${SHARED_HELPERS}
         var err = document.getElementById('err');
         err.style.display = 'block';
         err.textContent = peer ? e.message : 'Cannot reach the proxy: ' + e.message;
-        ovReachable = false;
-        renderOverviewMeta();
+        hmReachable = false;
+        renderHomeMeta();
         // The banner lives inside #app, which stays hidden until a first
         // status lands; without this a first poll that fails is a blank page.
         if (document.getElementById('keybox').style.display !== 'block') document.getElementById('app').style.display = '';
@@ -10375,6 +11018,7 @@ ${SHARED_HELPERS}
     if (lastStatus) renderProblems(lastStatus);
     if (page.key === 'logs') { renderLogs(); pollLogs(); }
     if (drawsRequestStrips(currentPage) && lastStatus && !logsRefused) pollLogs();
+    if (page.key === 'overview' && lastStatus) { renderHome(lastStatus); pollHomeInsights(); }
     hideInsightsTip();
     // A machine still being read when the page was left is asked for again at once.
     if (page.key === 'insights') { renderInsights(); pollInsights(insightsPending(ins.data)); }
@@ -10467,12 +11111,17 @@ ${SHARED_HELPERS}
   // another one: the operator needs a way back to the key box.
   function forgetKey() { localStorage.removeItem(KEY); document.getElementById('key').value = ''; showKeybox(); }
   document.getElementById('changeKey').addEventListener('click', forgetKey);
-  document.getElementById('ovOpenAccounts').addEventListener('click', function () { showPage('accounts'); });
+  // The alert's one action: a sign-in where the page may start one, else the
+  // page that deals with it.
+  document.getElementById('hmAlertBtn').addEventListener('click', function () {
+    if (!hmAlertNow) return;
+    if (hmAlertNow.signIn) startSignIn(hmAlertNow.signIn, hmAlertNow.who);
+    else showPage(hmAlertNow.href.slice(1));
+  });
   document.getElementById('acSearch').addEventListener('input', function () {
     accountFilters.query = this.value;
     if (lastStatus) renderAccountsPage(lastStatus);
   });
-  document.getElementById('ovOpenLogs').addEventListener('click', function () { showPage('logs'); });
   document.getElementById('orForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var key = document.getElementById('orKey').value.trim();

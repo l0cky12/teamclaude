@@ -506,7 +506,7 @@ curl -X POST http://localhost:3456/teamclaude/undrain -H "x-api-key: $KEY"
 
 | Sidebar page | Tabs |
 |---|---|
-| **Home** | the [Overview](#overview) |
+| **Home** | [Home](#home): the forecast, problems, usage and cost on one screen |
 | **Accounts** | **Limits** (the quota ledger), **Sign-ins** (the [Accounts](#accounts) cards) |
 | **Activity** | **Sessions**, **Clients** |
 | **Spend** | **Insights**, **OpenRouter** |
@@ -517,23 +517,24 @@ A sidebar page goes back to the tab last open in it. A red count on a tab (Probl
 
 `teamclaude dashboard` opens this page in the system browser against a running server (it starts none; use `teamclaude server` or `teamclaude service install` for that). The page follows the system's light or dark setting, and changes with it. The **Theme** button at the foot of the sidebar switches to the other one, and the browser's localStorage keeps that choice. It reads, for example, `Theme: light (system)` while it follows the system. A choice that matches the system is not kept, so pressing the button twice goes back to following it.
 
-### Overview
+### Home
 
-The Overview page answers whether the fleet is working, and fits one screen on a laptop. Its headline stays calm while requests succeed and every provider with accounts has one serving:
+Home is the page the dashboard opens on. It answers four questions on one screen: will I run out, is anything broken, what is using it, and what is it costing.
 
-- *All systems steady*: every provider has an account serving, and at least 95% of the requests in the last 3h 20m succeeded (or there were none).
-- *Codex has no account serving* (or the providers it names): a provider has accounts, but none of them can take a request.
-- *No account can serve*: no provider has an account serving.
-- *Some requests are failing*: under 95% succeeded.
-- *Requests are failing*: under 80% succeeded. This one comes first.
+The headline says the worst news first, in plain words: when the [Claude fleet forecast](quota.md#fleet-forecast) says the pool may run out (*Claude may run out of room Friday night.*), a provider with no account that has room, requests failing (under 80% succeeded), and how many accounts are signed out. Accounts resting on a spent limit are ordinary rotation and never change it. With nothing to say it reads *Nothing needs you right now.* The line beside it reads **Live**, the time of the last update and the number of accounts, or **Not reachable** while the proxy cannot be reached.
 
-Accounts out of quota are ordinary rotation, so they never change the headline. The sentence under it counts them instead, for example *17 accounts are resting until their limits reset. The next is back in 57m.*, and adds how many more cannot serve for another reason. A line names each account serving on extra usage, which is billed. The meta line gives the version, whether the page can reach the proxy, and its uptime. **Open accounts** and **Inspect logs** go to those pages.
+Under the headline, a red alert names the one thing that needs you, with its action. A signed-out account comes first: *demo-c@example.com is signed out. It had 44% of its week left.*, with **Sign in again**, which starts the same sign-in as the Accounts page. Where the page may not start one, the button goes to Accounts. With no signed-out account, the alert shows the first problem from the Problems tab and **See problems**.
 
-Beside the headline, **Requests handled** has the requests of the last 3h 20m, the share that succeeded and failed, and a **Live** badge that reads **Offline** while the proxy cannot be reached. A line under them draws the requests in each 10-minute slot, with a dot on the latest. Point at it for a slot's numbers.
+Four cards follow. Each one links to the page with the details:
 
-Four tiles follow: the share of requests that succeeded and how many failed, how many accounts are serving, the active conversations, and the 7-day room left on average across the serving accounts on a weekly plan. The chart shows the requests in each 10-minute slot, succeeded and failed, with the same numbers in **Data table**. The proxy saves these counts in its state file, so the chart keeps them across a restart.
+- **Will I run out?** The Claude rotation forecast. It covers only the 5-hour and weekly limits of the signed-in Claude subscription accounts, and the card says so. It gives when the pool may run out and when the first account is expected back, or why there is no forecast (it needs 48 hours of readings, the readings are too far apart, or it does not run out in 14 days). Under it, each provider has one row: how many accounts have room, and one square per account. It links to Limits.
+- **Is anything broken?** How many problems the Problems tab lists, the signed-out accounts by name, and how many of the requests of the last 3 h 20 m succeeded and failed. It links to Accounts when an account is signed out, and to Problems otherwise.
+- **What's using it?** The client key that sent the most requests in the last 24 hours, the next one, the total sent with a client key, and how many sessions are open. It links to Clients.
+- **What's it costing?** OpenRouter spend over the last 7 full UTC days and the OpenRouter balance, each backend's balance, Claude extra usage this month, and the estimated API value of the last 7 days from the [Insights](#insights) history. Home does not read openrouter.ai itself: the OpenRouter numbers appear once the OpenRouter tab has read them, and until then the card says so. It links to Spend.
 
-Beside the chart, **Fleet** has a square for each enabled account, grouped by provider. A filled square serves, a ringed one is where its provider's requests go now, and a hollow one rests. Point at a square for the account's name and state. **Back next** lists the three resting accounts that return soonest. An account out of quota returns when its 7-day window resets if that window is at or above its switch threshold, and when its 5-hour window resets otherwise. "Serving" is counted as on the Accounts page: a cordoned account still serves its own conversations, and one past its quota on extra usage serves.
+**The week ahead** draws the next eight days from midnight today, one column per day. The Claude pool row is the fleet forecast: blue while Claude has room, hatched amber once it is forecast to run out, and dotted where nothing is forecast. Account rows, grouped by provider, show only what is known now: a dot for an account serving now, an outlined bar for one resting until its limit resets, and a red hatched bar for one that is signed out. A diamond marks each limit reset at its exact time, and a line marks now. Time nobody has forecast is dotted, and the gaps are drawn to scale. Beside each row, a short note says the same in words. Below 960 px wide, the grid shows the next 24 hours instead, with the note under each track.
+
+**Requests** charts the last 3 h 20 m in 10-minute bars, succeeded and failed, with the totals above it. The proxy saves these counts in its state file, so the chart keeps them across a restart. **Recent events** lists the four newest events from the [Logs](#logs) page, and **Event history** opens it.
 
 ### Quota
 
@@ -561,7 +562,7 @@ Each enabled account that is not the current one has a **Switch to** button (on 
 
 ### Accounts
 
-The page opens with how many accounts there are and how many are serving, counted as on the Overview: a cordoned account still serves its own conversations, and one past its quota on extra usage serves and is billed.
+The page opens with how many accounts there are and how many are serving, counted as on Home: a cordoned account still serves its own conversations, and one past its quota on extra usage serves and is billed.
 
 Each account is a card, in a grid that holds three across on a wide window and one on a phone. A card has:
 
