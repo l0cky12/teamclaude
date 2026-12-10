@@ -16,7 +16,8 @@ import {
   canRefreshQuota, refreshQuotaRequest, refreshQuotaOutcome,
   codexResetsLeft, codexResetsSummary, canRedeemReset, redeemResetRequest, redeemResetOutcome, resetClickStep, REDEEM_UNCERTAIN_TEXT,
   meterTone, quotaMeter, exhaustedMeter, fableLabel, accountMeters, accountQuotaExhausted, poolSummary, accountGroup, groupLabel, providerTabs,
-  fmtUntil, accountState, overviewFleet, overviewHeadline, restingText, trafficScale, wavePath, requestStrip,
+  fmtUntil, accountState, overviewFleet, trafficScale, requestStrip,
+  homeClock, homeWhen, homeDayPart, homeGroups, homeHeadline, homeAlert, homeRunout, homeBroken, homeUsage, homeCost, homeAccountRow, homePoolRow, homeEvents,
   ACCOUNT_STATES, accountStatusText, accountFilter, accountCard,
   isCurrentAccount, quotaCell, quotaRow, quotaSection, nextQuotaSort, fmtAgo,
   LOG_KINDS, mergeLogEvents, filterLogEvents, logEventFailed, logStatusChip, logSearchMatch, logTime, logRow, logEventClient, logEventTone,
@@ -2969,7 +2970,7 @@ test('a red count reaches the sidebar group and the phone menu button; a plain c
   assert.equal(plain.length, 1, 'the account count is on the Sign-ins tab only');
 
   await page.poll();
-  await page.answer(200, { accounts: [{ name: 'b', provider: 'anthropic' }] });
+  await page.answerTo('/teamclaude/status', 200, { accounts: [{ name: 'b', provider: 'anthropic' }] });
   assert.equal(page.byId('menuDot').style.display, 'none', 'gone once nothing needs attention');
 });
 
@@ -4692,43 +4693,6 @@ test('overviewFleet says who is back next, and the weekly room the serving accou
   assert.equal(overviewFleet({ accounts: [{ name: 'a', quota: {} }] }, T0).weekly, null);
 });
 
-test('overviewHeadline stays calm while accounts rest, as long as every provider serves and requests succeed', () => {
-  const f = overviewFleet(FLEET_STATUS(), T0);
-  assert.deepEqual(overviewHeadline(f, 0.97), { text: 'All systems steady', tone: 'ok' });
-  assert.deepEqual(overviewHeadline(f, 0.95), { text: 'All systems steady', tone: 'ok' });
-  assert.deepEqual(overviewHeadline(f, null), { text: 'All systems steady', tone: 'ok' }, 'no traffic is not a failure');
-  assert.deepEqual(overviewHeadline(f, 0.94), { text: 'Some requests are failing', tone: 'warn' });
-  assert.deepEqual(overviewHeadline(f, 0.79), { text: 'Requests are failing', tone: 'bad' });
-});
-
-test('overviewHeadline names a provider left with no account serving', () => {
-  const s = FLEET_STATUS();
-  s.accounts = s.accounts.map(a => (a.provider === 'codex' ? { ...a, unavailable: 'quota' } : a));
-  assert.deepEqual(overviewHeadline(overviewFleet(s, T0), 1), { text: 'Codex has no account serving', tone: 'warn' });
-  assert.deepEqual(overviewHeadline(overviewFleet(s, T0), 0.5), { text: 'Requests are failing', tone: 'bad' }, 'failing requests come first');
-  s.accounts = s.accounts.map(a => (a.provider === 'grok' ? { ...a, unavailable: 'throttled' } : a));
-  assert.equal(overviewHeadline(overviewFleet(s, T0), 1).text, 'Codex and Grok have no account serving');
-  s.accounts = s.accounts.map(a => ({ ...a, onExtraUsage: false, unavailable: a.disabled ? 'disabled' : 'quota' }));
-  assert.deepEqual(overviewHeadline(overviewFleet(s, T0), null), { text: 'No account can serve', tone: 'bad' });
-});
-
-test('overviewHeadline with every account disabled, or none at all, says so', () => {
-  assert.deepEqual(overviewHeadline(overviewFleet({ accounts: [{ name: 'a', disabled: true }] }, T0), null), { text: 'Every account is disabled', tone: 'bad' });
-  assert.deepEqual(overviewHeadline(overviewFleet({ accounts: [] }, T0), 1), { text: 'No accounts yet', tone: 'bad' });
-  assert.equal(overviewHeadline(overviewFleet(undefined, T0), null).text, 'No accounts yet');
-});
-
-test('restingText counts the accounts waiting on a reset and says when the first is back', () => {
-  const s = FLEET_STATUS();
-  assert.equal(restingText(overviewFleet(s, T0), T0), '4 accounts are resting until their limits reset. The next is back in 57m. 2 more cannot serve right now.');
-  const one = { accounts: [{ name: 'a', quota: {} }, { name: 'b', unavailable: 'quota', quota: { unified5h: 1, unified5hReset: T0 + 2 * HOUR } }] };
-  assert.equal(restingText(overviewFleet(one, T0), T0), '1 account is resting until its limits reset. It is back in 2h 0m.');
-  const blocked = { accounts: [{ name: 'a', quota: {} }, { name: 'b', unavailable: 'error' }, { name: 'c', unavailable: 'error' }] };
-  assert.equal(restingText(overviewFleet(blocked, T0), T0), '2 accounts cannot serve right now.');
-  assert.equal(restingText(overviewFleet({ accounts: [{ name: 'a', quota: {} }] }, T0), T0), 'Every account has room.');
-  assert.equal(restingText(overviewFleet({ accounts: [] }, T0), T0), '');
-});
-
 test('fmtUntil rounds to whole minutes before it splits off the hours', () => {
   assert.equal(fmtUntil(57 * 60), '57m');
   assert.equal(fmtUntil(2 * 3600 - 20), '2h 0m', 'never 1h 60m');
@@ -4742,39 +4706,219 @@ test('trafficScale gives the share of requests that succeeded, and none with no 
   assert.equal(trafficScale(null).rate, null);
 });
 
-test('wavePath runs through every value, the busiest at the top and zero on the floor, without overshooting', () => {
-  const values = [20, 19, 0, 44, 43, 0, 30];
-  const p = wavePath(values, 600, 100, 10);
-  const nums = p.line.slice(1).split(/[ C,]+/).filter(Boolean).map(Number);
-  // M x0,y0 then three points per segment: two controls and the next value.
-  const points = [[nums[0], nums[1]]];
-  for (let i = 2; i < nums.length; i += 6) points.push([nums[i], nums[i + 1]], [nums[i + 2], nums[i + 3]], [nums[i + 4], nums[i + 5]]);
-  const anchors = points.filter((_, i) => i % 3 === 0);
-  assert.deepEqual(anchors.map(a => a[0]), [0, 100, 200, 300, 400, 500, 600]);
-  assert.equal(anchors[3][1], 10, 'the busiest slot touches the top');
-  assert.equal(anchors[2][1], 100, 'an empty slot sits on the floor');
-  for (let s = 0; s < values.length - 1; s++) {
-    const [a, c1, c2, b] = points.slice(s * 3, s * 3 + 4);
-    const lo = Math.min(a[1], b[1]), hi = Math.max(a[1], b[1]);
-    for (const c of [c1, c2]) assert.ok(c[1] >= lo - 1e-9 && c[1] <= hi + 1e-9, `segment ${s} stays between its ends`);
-  }
-  assert.equal(p.end.x, 600);
-  assert.ok(Math.abs(p.end.y - (100 - 30 / 44 * 90)) < 1e-9, 'the dot sits on the latest slot');
-  assert.ok(p.area.startsWith(p.line) && p.area.endsWith(' L600,100 L0,100 Z'));
-  assert.equal(wavePath([0, 0], 10, 10, 2).line, 'M0,10 C3.33,10 6.67,10 10,10', 'no traffic is a flat line on the floor');
+// Home (#81). Times are built in local time, the way the page reads them,
+// so the expected clocks hold in any time zone. FRI is a Friday at 15:00.
+const FRI = new Date(2027, 0, 15, 15, 0).getTime();
+const at = (days, hour, minute = 0) => new Date(2027, 0, 15 + days, hour, minute).getTime();
+
+test('homeClock and homeWhen say a time as briefly as stays clear', () => {
+  assert.equal(homeClock(at(0, 9, 5)), '09:05');
+  assert.equal(homeWhen(at(0, 17, 10), FRI), '17:10', 'today: the clock alone');
+  assert.equal(homeWhen(at(2, 20), FRI), 'Sun 20:00', 'this week: the weekday');
+  assert.equal(homeWhen(at(9, 20), FRI), 'Sun 24 20:00', 'further out: the date as well');
 });
 
-test('the Overview helpers run in the page\'s own scope', () => {
+test('homeDayPart says when, the way a person would', () => {
+  assert.equal(homeDayPart(at(0, 20), FRI), 'tonight');
+  assert.equal(homeDayPart(at(0, 16), FRI), 'this afternoon');
+  assert.equal(homeDayPart(at(1, 2), FRI), 'tonight', 'an hour before 05:00 is the night before');
+  assert.equal(homeDayPart(at(1, 9), FRI), 'tomorrow morning');
+  assert.equal(homeDayPart(at(2, 20), FRI), 'Sunday night');
+  assert.equal(homeDayPart(at(3, 3), FRI), 'Sunday night');
+  assert.equal(homeDayPart(at(9, 20), FRI), 'on Sun 24 20:00');
+});
+
+const HOME_STATUS = () => ({
+  defaultTargets: { anthropic: 'demo-a', codex: 'codex-a' },
+  traffic: { bucketMs: 10 * MIN, buckets: [{ at: FRI - 20 * MIN, ok: 900, failed: 6 }, { at: FRI - 10 * MIN, ok: 1025, failed: 5 }] },
+  sessions: { active: 4, known: 9 },
+  clients: { laptop: { requests: 50000, windows: { '24h': { requests: 9412 } } }, 'build-box': { windows: { '24h': { requests: 3108 } } }, idle: { windows: { '24h': { requests: 0 } } } },
+  fleetForecast: { allOutAt: at(2, 20), firstBackAt: at(3, 6), boundBy: 'weekly', ratePerDay: 1 },
+  fleetForecastState: { reason: 'forecast', covered: 3, eligible: 3 },
+  accounts: [
+    { name: 'demo-a', email: 'demo-a@example.com', provider: 'anthropic', type: 'oauth', quota: { unified5h: 0.4, unified5hReset: at(0, 17), unified7d: 0.69, unified7dReset: at(3, 18), spend: { usedMinor: 0, currency: 'USD', exponent: 2 } } },
+    { name: 'demo-b', email: 'demo-b@example.com', provider: 'anthropic', type: 'oauth', unavailable: 'quota', quota: { unified7d: 1, unified7dReset: at(3, 6) } },
+    { name: 'demo-d', email: 'demo-d@example.com', provider: 'anthropic', type: 'oauth', unavailable: 'quota', quota: { unified5h: 1, unified5hReset: at(0, 17, 10), unified7d: 0.42, unified7dReset: at(5, 9) } },
+    { name: 'demo-c', email: 'demo-c@example.com', provider: 'anthropic', type: 'oauth', status: 'error', unavailable: 'error', quota: { unified7d: 0.56 } },
+    { name: 'gone', provider: 'anthropic', disabled: true, status: 'error' },
+    { name: 'codex-a', provider: 'codex', type: 'oauth', quota: { unified7d: 0.37, unified7dReset: at(4, 6) } },
+    { name: 'codex-b', provider: 'codex', type: 'oauth', quota: { unified7d: 0.88, unified7dReset: at(5, 18) } },
+    { name: 'deepseek', provider: 'anthropic', backend: 'api.deepseek.com', type: 'apikey', quota: { backend: { label: 'Balance', text: '$18.40', utilization: null } } },
+  ],
+});
+
+test('homeGroups puts each enabled account under its provider, signed-out ones apart', () => {
+  const g = homeGroups(HOME_STATUS(), FRI);
+  assert.deepEqual(g.map(x => [x.label, x.tone, x.accounts.map(a => a.account.name + ':' + a.state)]), [
+    ['Claude', 'claude', ['demo-a:serving', 'demo-b:resting', 'demo-d:resting', 'demo-c:off']],
+    ['Codex', 'codex', ['codex-a:serving', 'codex-b:serving']],
+    ['Backends', 'backend', ['deepseek:serving']],
+  ], 'the disabled account is left out, and so is the empty Grok group');
+  assert.equal(g[0].accounts[0].routing, true);
+  assert.equal(g[0].accounts[2].backAt, at(0, 17, 10));
+});
+
+test('homeHeadline says the forecast and the signed-out accounts in plain words', () => {
+  const s = HOME_STATUS();
+  assert.equal(homeHeadline(s, homeGroups(s, FRI), 0.994, FRI), 'Claude may run out of room Sunday night. One account is signed out.');
+  s.accounts.push({ name: 'x', provider: 'codex', status: 'error' });
+  assert.equal(homeHeadline(s, homeGroups(s, FRI), 0.5, FRI), 'Claude may run out of room Sunday night. Requests are failing. 2 accounts are signed out.');
+  delete s.fleetForecast;
+  s.accounts = s.accounts.filter(a => a.status !== 'error');
+  assert.equal(homeHeadline(s, homeGroups(s, FRI), 1, FRI), 'Nothing needs you right now.', 'resting accounts are not news');
+  s.accounts = s.accounts.map(a => (a.provider === 'codex' ? { ...a, unavailable: 'quota' } : a));
+  assert.equal(homeHeadline(s, homeGroups(s, FRI), 1, FRI), 'Codex has no account with room.');
+  s.fleetForecast = { allOutAt: FRI - MIN, firstBackAt: at(0, 17) };
+  s.accounts = s.accounts.map(a => (a.provider === 'anthropic' && !a.backend ? { ...a, unavailable: 'quota' } : a));
+  assert.equal(homeHeadline(s, homeGroups(s, FRI), 1, FRI), 'Claude is out of room. Codex has no account with room.', 'Claude is said once');
+  assert.equal(homeHeadline({ accounts: [] }, [], null, FRI), 'No accounts yet.');
+  assert.equal(homeHeadline({ accounts: [{ name: 'a', disabled: true }] }, [], null, FRI), 'Every account is disabled.');
+});
+
+test('homeAlert names the signed-out account, Claude first, with a sign-in when the caller may start one', () => {
+  const s = HOME_STATUS();
+  s.accounts.unshift({ name: 'codex-z', provider: 'codex', type: 'oauth', status: 'error' });
+  assert.deepEqual(homeAlert(s, true), {
+    title: 'demo-c@example.com is signed out.',
+    text: 'It had 44% of its week left. The forecast leaves it out until you sign it in again. 1 more account is signed out.',
+    signIn: 'claude', who: 'demo-c@example.com', action: 'Sign in again', href: '#accounts',
+  });
+  assert.equal(homeAlert(s, false).signIn, null, 'no sign-in where the caller cannot start one');
+  const starved = { accounts: [{ name: 'a', provider: 'anthropic', unavailable: 'disabled' }] };
+  assert.deepEqual(homeAlert(starved, true), { title: 'Account a is disabled.', text: '', signIn: null, who: null, action: 'See problems', href: '#problems' });
+  assert.equal(homeAlert({ accounts: [{ name: 'a', provider: 'anthropic' }] }, true), null);
+});
+
+test('homeRunout reads the Claude forecast, says why when there is none, and counts each provider', () => {
+  const s = HOME_STATUS();
+  const r = homeRunout(s, homeGroups(s, FRI), FRI);
+  assert.equal(r.label, 'Claude rotation forecast, 5-hour and weekly limits only');
+  assert.equal(r.verdict, 'Claude, Sun 20:00');
+  assert.equal(r.tone, 'warn');
+  assert.equal(r.why, 'First account expected back Mon 06:00.');
+  assert.deepEqual(r.rows, [
+    { tone: 'claude', text: 'Claude, 1 of 4 serving', seats: ['serving', 'resting', 'resting', 'off'] },
+    { tone: 'codex', text: 'Codex, 2 of 2', seats: ['serving', 'serving'] },
+    { tone: 'backend', text: 'Backends, 1 of 1', seats: ['serving'] },
+  ]);
+  const without = reason => homeRunout({ fleetForecastState: { reason } }, [], FRI);
+  assert.equal(without('clear').verdict, 'Not in 14 days');
+  assert.equal(without('learning').why, 'The forecast needs 48 hours of readings.');
+  assert.equal(without('thin').verdict, 'No forecast yet');
+  assert.equal(without('none').verdict, 'No forecast');
+  assert.equal(homeRunout({ fleetForecast: { allOutAt: FRI - MIN } }, [], FRI).verdict, 'Claude, out now');
+});
+
+test('homeBroken counts the problems, names the signed-out accounts and says how requests went', () => {
+  const s = HOME_STATUS();
+  const b = homeBroken(s, trafficScale(s.traffic.buckets), '20 m');
+  assert.equal(b.verdict, '1 problem');
+  assert.equal(b.tone, 'bad');
+  assert.equal(b.why, 'demo-c is signed out.');
+  assert.equal(b.more, '99.4% of recent requests succeeded.');
+  assert.deepEqual(b.rows, [['Succeeded, last 20 m', '99.4%'], ['Failed requests', '11 of 1,936'], ['Signed out', 'demo-c']]);
+  assert.deepEqual(b.link, { text: 'Fix it in Accounts', href: '#accounts' });
+  const calm = homeBroken({ accounts: [] }, trafficScale(null), '3 h 20 m');
+  assert.deepEqual([calm.verdict, calm.why, calm.more, calm.rows], ['No problems', 'No account needs you.', 'No requests in the last 3 h 20 m.', []]);
+});
+
+test('homeUsage leads with the busiest client key of the last 24 hours', () => {
+  const u = homeUsage(HOME_STATUS());
+  assert.equal(u.verdict, 'laptop', 'by the 24-hour window, not the lifetime total');
+  assert.equal(u.why, 'Top client key by requests, last 24 h. 4 sessions open.');
+  assert.deepEqual(u.rows, [['laptop, 24 h', '9,412 requests'], ['build-box, 24 h', '3,108 requests']]);
+  assert.deepEqual(u.total, ['Total with a client key, 24 h', '12,520 requests']);
+  assert.deepEqual(homeUsage({ sessions: { active: 1 } }), { verdict: '1 session open', why: 'No client key has sent a request in the last 24 h.', rows: [], total: null });
+});
+
+test('homeCost leads with OpenRouter spend over the last 7 full UTC days, once the page holds a reading', () => {
+  const now = Date.UTC(2027, 0, 15, 12);
+  const day = d => new Date(now - d * 86400000).toISOString().slice(0, 10);
+  const days = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(d => ({ date: day(d), cost: d === 0 ? 100 : d === 8 ? 50 : 0.5 + d / 10 }));
+  const or = { configured: true, credits: { remaining: 8.1 }, activity: { days } };
+  const c = homeCost(HOME_STATUS(), or, { cost: { total: 214.2 } }, now);
+  assert.equal(c.label, 'OpenRouter spend, last 7 full UTC days');
+  assert.equal(c.verdict, '$6.30', 'yesterday back to a week ago: today and the eighth day are left out');
+  assert.deepEqual(c.rows, [
+    { label: 'OpenRouter balance', value: '$8.10' },
+    { label: 'DeepSeek balance', value: '$18.40' },
+    { label: 'Claude extra, month', value: '$0.00' },
+    { label: 'Estimated API value, 7 days', value: '≈ $214.20', est: true },
+  ]);
+  assert.equal(c.why, 'No Claude extra usage this month. DeepSeek bills separately and its spend is not shown.');
+});
+
+test('homeCost without an OpenRouter reading leads with Claude extra usage, then the estimate, and says where OpenRouter is', () => {
+  const s = HOME_STATUS();
+  s.accounts[0].quota.spend = { usedMinor: 1234, currency: 'USD', exponent: 2 };
+  const c = homeCost(s, null, null, FRI);
+  assert.deepEqual([c.label, c.verdict], ['Claude extra usage, this month', '$12.34']);
+  assert.match(c.why, /OpenRouter spend shows here once the OpenRouter tab has read it\.$/);
+  const est = homeCost({ accounts: [] }, { configured: false }, { cost: { total: 3 } }, FRI);
+  assert.deepEqual([est.label, est.verdict, est.rows, est.why], ['Estimated API value, 7 days', '≈ $3.00', [], '']);
+  assert.equal(homeCost({}, null, null, FRI).verdict, '—');
+});
+
+test('homeAccountRow draws only what is known: room now, out until a reset, or signed out', () => {
+  const [claude, codex, backends] = homeGroups(HOME_STATUS(), FRI);
+  const serving = homeAccountRow(claude.accounts[0], FRI);
+  assert.equal(serving.name, 'demo-a@example.com');
+  assert.equal(serving.plan, 'week 31% left · 5 h 60% left');
+  assert.deepEqual(serving.spans, [[FRI, 'nofc']], 'nothing forecast for one account');
+  assert.deepEqual(serving.resets, [at(3, 18), at(0, 17)], 'resets at their exact times');
+  assert.equal(serving.nowDot, true);
+  assert.equal(serving.note, 'Serving now. Week resets Mon 18:00.');
+  const weekly = homeAccountRow(claude.accounts[1], FRI);
+  assert.deepEqual(weekly.spans, [[FRI, 'rest'], [at(3, 6), 'nofc']]);
+  assert.equal(weekly.note, 'Resting at its weekly limit until Mon 06:00.');
+  const five = homeAccountRow(claude.accounts[2], FRI);
+  assert.deepEqual(five.spans, [[FRI, 'rest'], [at(0, 17, 10), 'nofc']]);
+  assert.equal(five.note, 'At its 5-hour limit. Back at 17:10. Week resets Wed 09:00.');
+  assert.equal(five.tone, 'warn');
+  const off = homeAccountRow(claude.accounts[3], FRI);
+  assert.deepEqual([off.spans, off.resets, off.plan, off.note, off.tone], [[[FRI, 'off']], [], 'had 44% of week left', 'Signed out. Sign in to use it.', 'bad']);
+  assert.equal(homeAccountRow(codex.accounts[1], FRI).note, 'Low: 12% left. Week resets Wed 18:00.');
+  assert.equal(homeAccountRow(codex.accounts[0], FRI).note, 'Serving now. Week resets Tue 06:00.');
+  assert.equal(homeAccountRow(backends.accounts[0], FRI).plan, 'Balance: $18.40');
+});
+
+test('homePoolRow draws the fleet forecast with its gap to scale, and the reason when there is none', () => {
+  const s = HOME_STATUS();
+  const pool = homePoolRow(s, FRI);
+  assert.equal(pool.plan, '5-hour and weekly forecast · covers 3 of 3 signed-in accounts');
+  assert.deepEqual(pool.spans, [[FRI, 'serve'], [at(2, 20), 'gap'], [at(3, 6), 'nofc']], 'room, then the gap from run-out to the first account back, then unforecast time');
+  assert.equal(pool.note, 'Rotation may run out of room about Sun 20:00, mostly on weekly limits. First account expected back Mon 06:00.');
+  assert.equal(pool.tone, 'warn');
+  s.fleetForecast = { allOutAt: FRI - HOUR, firstBackAt: at(0, 17), boundBy: '5h' };
+  assert.deepEqual(homePoolRow(s, FRI).spans, [[FRI, 'gap'], [at(0, 17), 'nofc']]);
+  assert.equal(homePoolRow(s, FRI).note, 'Rotation is out of room now. First account expected back 17:00.');
+  const clear = homePoolRow({ fleetForecastState: { reason: 'clear', covered: 2, eligible: 3 } }, FRI);
+  assert.deepEqual([clear.spans, clear.note, clear.plan], [[[FRI, 'serve']], 'Not forecast to run out of room in 14 days.', '5-hour and weekly forecast · covers 2 of 3 signed-in accounts']);
+  assert.deepEqual(homePoolRow({ fleetForecastState: { reason: 'learning' } }, FRI).spans, [[FRI, 'nofc']]);
+});
+
+test('homeEvents keeps the newest account events and leaves out the request lines', () => {
+  const events = [{ id: 1, kind: 'rotation' }, { id: 2, kind: 'usage' }, { id: 3, kind: 'auth' }, { id: 4, kind: 'usage' }, { id: 5, kind: 'signin' }];
+  assert.deepEqual(homeEvents(events, 2).map(e => e.id), [5, 3]);
+  assert.deepEqual(homeEvents(null, 4), []);
+});
+
+test('the Home helpers run in the page\'s own scope', () => {
   const script = inlineScripts(renderDashboardHtml()).at(-1);
   const bundle = script.slice(script.indexOf('var STARVED_MIN'), script.indexOf('function el('));
-  const isolated = new Function(`${bundle}; return { accountState, overviewFleet, overviewHeadline, restingText, trafficScale, wavePath };`)();
-  const status = FLEET_STATUS();
-  const fleet = overviewFleet(status, T0);
-  assert.deepEqual(isolated.overviewFleet(status, T0), fleet);
-  assert.deepEqual(isolated.accountState(status.accounts[2], status, T0), accountState(status.accounts[2], status, T0));
-  assert.deepEqual(isolated.overviewHeadline(fleet, 0.9), overviewHeadline(fleet, 0.9));
-  assert.equal(isolated.restingText(fleet, T0), restingText(fleet, T0));
-  assert.deepEqual(isolated.wavePath([1, 4, 2], 100, 50, 5), wavePath([1, 4, 2], 100, 50, 5));
+  const names = ['accountState', 'overviewFleet', 'trafficScale', 'homeGroups', 'homeHeadline', 'homeAlert', 'homeRunout', 'homeBroken', 'homeUsage', 'homeCost', 'homeAccountRow', 'homePoolRow'];
+  const isolated = new Function(`${bundle}; return { ${names.join(', ')} };`)();
+  const s = HOME_STATUS();
+  const groups = homeGroups(s, FRI);
+  assert.deepEqual(isolated.homeGroups(s, FRI), groups);
+  assert.equal(isolated.homeHeadline(s, groups, 1, FRI), homeHeadline(s, groups, 1, FRI));
+  assert.deepEqual(isolated.homeAlert(s, true), homeAlert(s, true));
+  assert.deepEqual(isolated.homeRunout(s, groups, FRI), homeRunout(s, groups, FRI));
+  assert.deepEqual(isolated.homeBroken(s, trafficScale(s.traffic.buckets), '20 m'), homeBroken(s, trafficScale(s.traffic.buckets), '20 m'));
+  assert.deepEqual(isolated.homeUsage(s), homeUsage(s));
+  assert.deepEqual(isolated.homeCost(s, null, null, FRI), homeCost(s, null, null, FRI));
+  assert.deepEqual(isolated.homeAccountRow(groups[0].accounts[2], FRI), homeAccountRow(groups[0].accounts[2], FRI));
+  assert.deepEqual(isolated.homePoolRow(s, FRI), homePoolRow(s, FRI));
 });
 
 const OV_STATUS = () => ({
@@ -4788,59 +4932,68 @@ const OV_STATUS = () => ({
   ],
 });
 
-test('the Overview is the landing page and reads status alone', async () => {
+test('Home is the landing page: it reads status, then this proxy\'s event log and 7-day history, and never OpenRouter', async () => {
   const page = bootPage({ hash: '' });
+  assert.deepEqual(page.requests.map(r => r.url), ['/teamclaude/status'], 'nothing else before the first status');
   await page.answer(200, OV_STATUS());
   assert.equal(page.byId('page-overview').style.display, '');
   assert.equal(page.byId('page-quota').style.display, 'none');
-  assert.equal(page.byId('ovTitle').textContent, 'All systems steady');
-  assert.ok(page.findLast(e => e.className === 'ovdot' && e.textContent === '.'), 'the headline ends in its coloured period');
-  assert.equal(page.byId('ovSub').textContent, 'v9.9.9 · Connected · up 2m');
-  assert.equal(page.byId('ovRest').textContent, '1 account is resting until its limits reset. It is back in 57m.');
-  assert.equal(page.byId('ovTotal').textContent, '60');
-  assert.deepEqual(page.requests, [], 'no event log: the Overview draws no per-account strips');
+  assert.equal(page.byId('hmHeadline').textContent, 'Nothing needs you right now.');
+  assert.match(page.byId('hmMeta').textContent, /^Live · updated .+ · 2 accounts$/);
+  assert.equal(page.byId('hmAlert').style.display, 'none', 'nothing needs the owner');
+  assert.deepEqual(page.requests.map(r => r.url), ['/teamclaude/logs?after=0', '/teamclaude/insights?range=7d']);
+  assert.ok(page.findLast(e => e.textContent === 'Reading the event log…'), 'the list says it is reading');
+  await page.answerTo('/teamclaude/logs?after=0', 200, { generation: 'g', lastId: 2, events: [
+    { id: 1, kind: 'rotation', at: new Date().toISOString(), provider: 'anthropic', message: 'Switched from b to a', reason: 'b reached its weekly threshold' },
+    { id: 2, kind: 'usage', at: new Date().toISOString(), status: 200 },
+  ] });
+  assert.ok(page.findLast(e => e.textContent === 'Switched from b to a'), 'the event is listed');
+  await page.answerTo('/teamclaude/insights?range=7d', 200, { range: '7d', cost: { total: 12 } });
+  assert.ok(page.findLast(e => e.textContent === '≈ $12.00'), 'the cost card shows the estimate');
+  assert.ok(!page.requests.some(r => r.url.includes('openrouter')), 'Home leaves openrouter.ai alone');
 });
 
-test('the Overview names each account in the fleet by its state, and lists who is back next', async () => {
+test('Home draws the four answer cards, each a link to its page', async () => {
   const page = bootPage({ hash: '' });
   await page.answer(200, OV_STATUS());
-  assert.ok(page.findLast(e => e.title === 'a, routing now'));
-  assert.ok(page.findLast(e => e.title === 'b, resting, back in 57m'));
-  assert.ok(page.findLast(e => e.textContent === '1 of 2 serving'));
-  assert.ok(page.findLast(e => e.textContent === 'in 57m'));
+  const cards = page.built.filter(e => e.className === 'hmanswer');
+  assert.deepEqual(cards.map(c => c.href), ['#quota', '#problems', '#clients', '#spend']);
+  for (const q of ['Will I run out?', 'Is anything broken?', "What's using it?", "What's it costing?"]) assert.ok(page.findLast(e => e.textContent === q), q);
+  assert.ok(page.findLast(e => e.textContent === 'Claude, 1 of 2 serving'));
+  assert.ok(page.findLast(e => e.textContent === 'No problems'));
+  assert.ok(page.findLast(e => e.textContent === 'Requests, last 20 m'), 'the chart says its window');
 });
 
-test('a failed status read marks the Overview as no longer live', async () => {
+test('Home alerts on a signed-out account, and its button starts the sign-in', async () => {
+  const page = bootPage({ hash: '' });
+  const s = OV_STATUS();
+  s.accounts.push({ name: 'c', email: 'c@example.com', provider: 'anthropic', type: 'oauth', status: 'error', unavailable: 'error' });
+  await page.answer(200, s);
+  assert.equal(page.byId('hmAlert').style.display, '');
+  assert.equal(page.byId('hmAlertTitle').textContent, 'c@example.com is signed out.');
+  assert.equal(page.byId('hmAlertBtn').textContent, 'Sign in again');
+  assert.equal(page.byId('problems').style.display, 'none', 'Home carries its own alert, not the page-wide banner');
+  page.byId('hmAlertBtn').fire('click');
+  assert.ok(page.requests.some(r => r.url === '/teamclaude/login/start'), 'the sign-in started');
+});
+
+test('a failed status read marks Home as not reachable', async () => {
   const page = bootPage({ hash: '' });
   await page.answer(200, OV_STATUS());
-  assert.equal(page.byId('ovLive').textContent, 'Live');
   page.poll();
-  await page.answer(500, { error: 'boom' });
-  assert.equal(page.byId('ovSub').textContent, 'v9.9.9 · Not reachable');
-  assert.equal(page.byId('ovLive').textContent, 'Offline');
+  await page.answerTo('/teamclaude/status', 500, { error: 'boom' });
+  assert.equal(page.byId('hmMeta').textContent, 'Not reachable');
   page.poll();
-  await page.answer(200, OV_STATUS());
-  assert.equal(page.byId('ovSub').textContent, 'v9.9.9 · Connected · up 2m');
+  await page.answerTo('/teamclaude/status', 200, OV_STATUS());
+  assert.match(page.byId('hmMeta').textContent, /^Live/);
 });
 
-test('the Overview\'s buttons open the Accounts and Logs pages', async () => {
-  const page = bootPage({ hash: '' });
-  await page.answer(200, OV_STATUS());
-  page.byId('ovOpenAccounts').fire('click');
-  assert.equal(page.byId('page-accounts').style.display, '');
-  assert.equal(page.byId('page-overview').style.display, 'none');
-  page.byId('ovOpenLogs').fire('click');
-  assert.equal(page.byId('page-logs').style.display, '');
-  assert.equal(page.byId('page-accounts').style.display, 'none');
-});
-
-test('the Overview says when the traffic window is empty', async () => {
+test('Home says when the traffic window is empty', async () => {
   const page = bootPage({ hash: '' });
   const s = OV_STATUS();
   s.traffic.buckets = [{ at: Date.now(), ok: 0, failed: 0 }];
   await page.answer(200, s);
-  assert.equal(page.labelled('No requests in the last 3h 20m.'), 1);
-  assert.equal(page.byId('ovTableWrap').style.display, 'none');
+  assert.equal(page.labelled('No requests in the last 10 m.'), 1);
 });
 
 test('requestStrip keeps a Claude and a Codex account with one name apart', () => {
