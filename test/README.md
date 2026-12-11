@@ -63,6 +63,26 @@ listens on is the point.
 The helper lives outside `test/` because node's default test glob is
 `**/test/**/*.js`: anything under this directory is run as a test file.
 
+## Wait for an event, not the clock
+
+`await new Promise(r => setTimeout(r, 50))` and `await delay(50)` (from
+`node:timers/promises`) pass on a fast machine and fail on a loaded CI runner,
+or pass while checking nothing because the thing they waited for had not
+happened yet. Wait for the event itself: the promise the code under test
+returns, a `'close'`, `'end'` or `'listening'` event through `events.once()`,
+or the server's ready signal (`spawnServer()` and
+`waitForStatus(port, predicate)` in `test-helpers/spawn-server.js`).
+
+`npm run lint` enforces this with the `local/no-test-sleep` rule
+(`scripts/eslint-rules/no-test-sleep.js`). The sleeps written before the rule
+are counted per file in `eslint-suppressions.json`. A new sleep fails the lint.
+So does a count that is too high after you remove one; then run
+`npx eslint . --prune-suppressions` to lower it and commit the result.
+`scripts/lint-suppressions-ratchet.mjs` fails when a stored count is higher
+than on master, so raising the number is not a way around the rule. When ESLint
+flags a file, it lists every sleep in it, old ones too; only the one you added
+has to go.
+
 ## Clean up in `finally`
 
 A failed assertion must not leave a server listening. A leaked handle keeps the

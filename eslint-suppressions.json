@@ -1,0 +1,177 @@
+{
+  "test/account-refusal.test.js": {
+    "local/no-test-sleep": {
+      "count": 2
+    }
+  },
+  "test/account-routing.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/activity-entries.test.js": {
+    "local/no-test-sleep": {
+      "count": 2
+    }
+  },
+  "test/admission-gate.test.js": {
+    "local/no-test-sleep": {
+      "count": 2
+    }
+  },
+  "test/client-disconnect.test.js": {
+    "local/no-test-sleep": {
+      "count": 2
+    }
+  },
+  "test/config-lock-file.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/hop-keeps-cursor.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/instance-sync.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/mitm-integration.test.js": {
+    "local/no-test-sleep": {
+      "count": 3
+    }
+  },
+  "test/oauth-callback.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/refresh-429.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/remote-control-relay.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/request-log-bounds.test.js": {
+    "local/no-test-sleep": {
+      "count": 10
+    }
+  },
+  "test/request-log-sweep.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/request-scoped-429.test.js": {
+    "local/no-test-sleep": {
+      "count": 3
+    }
+  },
+  "test/responses-usage.test.js": {
+    "local/no-test-sleep": {
+      "count": 3
+    }
+  },
+  "test/server-401.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/server-403.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/server-error-paths.test.js": {
+    "local/no-test-sleep": {
+      "count": 3
+    }
+  },
+  "test/server-log.test.js": {
+    "local/no-test-sleep": {
+      "count": 7
+    }
+  },
+  "test/session-starved.test.js": {
+    "local/no-test-sleep": {
+      "count": 2
+    }
+  },
+  "test/storm-control.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/stream-failure-failover.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/streaming-usage-merge.test.js": {
+    "local/no-test-sleep": {
+      "count": 3
+    }
+  },
+  "test/sync-cluster-e2e.test.js": {
+    "local/no-test-sleep": {
+      "count": 2
+    }
+  },
+  "test/tui-account-proxy.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/tui-accounts.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/tui-remote.test.js": {
+    "local/no-test-sleep": {
+      "count": 2
+    }
+  },
+  "test/tui-routes.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/upgrade-attribution.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/upstream-overload.test.js": {
+    "local/no-test-sleep": {
+      "count": 1
+    }
+  },
+  "test/upstream-pool.test.js": {
+    "local/no-test-sleep": {
+      "count": 3
+    }
+  },
+  "test/upstream-timeout.test.js": {
+    "local/no-test-sleep": {
+      "count": 2
+    }
+  },
+  "test/usage-attribution.test.js": {
+    "local/no-test-sleep": {
+      "count": 6
+    }
+  },
+  "test/warmer.test.js": {
+    "local/no-test-sleep": {
+      "count": 3
+    }
+  }
+}

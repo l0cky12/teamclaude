@@ -120,7 +120,7 @@ npm install --ignore-scripts      # dev deps only; there is no lockfile on purpo
 npm start                         # run the proxy from source
 npm test                          # all tests (node --test, 120s timeout)
 node --test test/<name>.test.js   # one test file
-npm run lint                      # eslint .
+npm run lint                      # eslint . + the eslint-suppressions.json ratchet
 npm run typecheck                 # tsc -p tsconfig.json
 npm run typecheck:strict          # strict ratchet against the origin/master merge-base
 npm run typecheck:strict -- --base <ref>

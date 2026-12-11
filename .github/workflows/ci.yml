@@ -51,9 +51,20 @@ jobs:
       - name: Run tests
         run: npm test
 
+      # ESLint, then the suppressions ratchet (scripts/lint-suppressions-ratchet.mjs):
+      # the counts in eslint-suppressions.json may not grow against the
+      # pre-merge commit, picked and fetched the same way as for the strict
+      # ratchet below. An event with no base commit compares with nothing.
       - name: Lint
         if: matrix.node == 24
-        run: npm run lint
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            npx eslint .; exit
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE"
+          npm run lint -- --base "$BASE"
 
       # tsc over the JS sources, driven by their JSDoc (see tsconfig.json).
       - name: Typecheck

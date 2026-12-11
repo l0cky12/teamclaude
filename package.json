@@ -14,7 +14,7 @@
   "scripts": {
     "start": "node src/index.js",
     "test": "node --test --import ./test-helpers/isolate-env.js --test-timeout=120000",
-    "lint": "eslint .",
+    "lint": "eslint . && node scripts/lint-suppressions-ratchet.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "typecheck:strict": "node scripts/typecheck-strict.mjs"
   },
@@ -47,7 +47,7 @@
   },
   "devDependencies": {
     "@types/node": "20.19.43",
-    "eslint": "^9.0.0",
+    "eslint": "^9.24.0",
     "typescript": "5.9.2"
   }
 }
