@@ -8,8 +8,8 @@
 // lowered with `--prune-suppressions`. What ESLint cannot see is the stored
 // number going UP: `eslint --suppress-rule` or a hand edit makes a new sleep
 // pass. This script closes that gap. It compares the file with its copy on a
-// base commit and fails when any count is higher there, or when a file or
-// rule the base did not list appears.
+// base commit and fails when any count is higher there, when a file or rule
+// the base did not list appears, or when an entry names a deleted file.
 //
 //   npm run lint                  base = merge-base with origin/master
 //   npm run lint -- --base <ref>  base = that commit
@@ -88,13 +88,25 @@ for (const [key, n] of counts(before.out)) {
 
 const sum = (/** @type {Map<string, number>} */ m) => [...m.values()].reduce((a, b) => a + b, 0);
 const worse = [];
+const gone = new Set();
 for (const [key, n] of now) {
   const b = was.get(key) || 0;
   if (n > b) worse.push({ key, b, n });
+  const file = key.split('\t')[0];
+  if (!existsSync(file)) gone.add(file);
 }
 
 console.log(`lint-suppressions: ${sum(now)} suppressed (base ${sha.out.slice(0, 8)}: ${sum(was)})`);
-if (worse.length === 0) process.exit(0);
+// ESLint only checks the suppressions of files it lints, so an entry for a
+// deleted file is never reported as unused. Left in place, it would let a new
+// file at that path start with the old allowance.
+if (gone.size) {
+  console.error(`lint-suppressions: ${FILE} lists files that no longer exist:`);
+  for (const file of gone) console.error(`  ${file}`);
+  console.error('');
+  console.error('Run `npx eslint . --prune-suppressions` to drop them, and commit the result.');
+}
+if (worse.length === 0) process.exit(gone.size ? 1 : 0);
 console.error(`lint-suppressions: the stored counts in ${FILE} went UP:`);
 for (const { key, b, n } of worse) {
   const [file, rule] = key.split('\t');

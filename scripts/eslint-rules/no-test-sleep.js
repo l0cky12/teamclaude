@@ -26,14 +26,17 @@ function promiseExecutor(fn) {
 }
 
 /**
- * The single expression a function body consists of: `x => e` or
- * `x => { e; }`. Null for anything longer.
+ * The single expression a function body consists of: `x => e`,
+ * `x => { e; }` or `x => { return e; }`. Null for anything longer.
  * @param {any} fn
  */
 function onlyExpression(fn) {
   if (fn.body.type !== 'BlockStatement') return fn.body;
   const [only, ...rest] = fn.body.body;
-  return only && !rest.length && only.type === 'ExpressionStatement' ? only.expression : null;
+  if (!only || rest.length) return null;
+  if (only.type === 'ExpressionStatement') return only.expression;
+  if (only.type === 'ReturnStatement') return only.argument;
+  return null;
 }
 
 /**
@@ -43,7 +46,8 @@ function onlyExpression(fn) {
  * @param {any} call the `setTimeout(...)` CallExpression
  */
 function isSleep(call) {
-  const node = call.parent.type === 'ExpressionStatement' ? call.parent.parent.parent : call.parent;
+  const statement = call.parent.type === 'ExpressionStatement' || call.parent.type === 'ReturnStatement';
+  const node = statement ? call.parent.parent.parent : call.parent;
   const executor = node && promiseExecutor(node);
   if (!executor || onlyExpression(executor) !== call) return false;
   const resolve = executor.params[0];

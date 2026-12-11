@@ -40,7 +40,7 @@ export default [
   // one fails `npm run lint`, and removing one makes ESLint ask for the stored
   // count to be lowered with `--prune-suppressions`.
   {
-    files: ['test/**/*.js'],
+    files: ['test/**/*.{js,mjs,cjs}'],
     plugins: { local: { rules: { 'no-test-sleep': noTestSleep } } },
     rules: { 'local/no-test-sleep': 'error' },
   },
