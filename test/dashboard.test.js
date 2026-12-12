@@ -4983,9 +4983,13 @@ test('a failed status read marks Home as not reachable', async () => {
   page.poll();
   await page.answerTo('/teamclaude/status', 500, { error: 'boom' });
   assert.equal(page.byId('hmMeta').textContent, 'Not reachable');
+  assert.equal(page.byId('health').textContent, 'Unreachable');
+  assert.match(page.byId('attention').textContent, /last known status/);
   page.poll();
   await page.answerTo('/teamclaude/status', 200, OV_STATUS());
   assert.match(page.byId('hmMeta').textContent, /^Live/);
+  assert.match(page.byId('health').textContent, /Running/);
+  assert.doesNotMatch(page.byId('attention').textContent, /last known status/);
 });
 
 test('Home says when the traffic window is empty', async () => {
@@ -5290,4 +5294,27 @@ test('the overview exposes the low filter and a session pin resolves to its prov
   page.byId('lowSeats').fire('click');
   assert.ok(page.built.slice(start).some(e => e.textContent === 'b'));
   assert.ok(!page.built.slice(start).some(e => e.textContent === 'a'));
+});
+
+test('API budgets share one reset and never trigger a five-hour warning', async () => {
+  const now = Date.now();
+  const resetsAt = new Date(now + 60000).toISOString();
+  for (const quota of [
+    { tokensLimit: 100, tokensRemaining: 0 },
+    { requestsLimit: 50, requestsRemaining: 0 },
+    { tokensLimit: 100, tokensRemaining: 0, requestsLimit: 50, requestsRemaining: 0 },
+  ]) {
+    const s = { accounts: [{ type: 'apikey', name: 'work', unavailable: 'quota', quota: { ...quota, resetsAt } }] };
+    const plan = resetPlan(s, now, 0.8);
+    assert.equal(plan.low, 0);
+    assert.deepEqual(plan.days, [1, 0, 0]);
+    assert.equal(plan.resets.length, 1);
+    assert.equal(plan.resets[0].at, now + 60000);
+    assert.equal(plan.rows[0].label, 'Out of quota');
+    assert.deepEqual(plan.rows[0].meters.map(m => m.label), [quota.tokensLimit && 'Tokens', quota.requestsLimit && 'Requests'].filter(Boolean));
+  }
+  const page = bootPage({ hash: '#overview' });
+  await page.answer(200, { accounts: [{ name: 'work', type: 'apikey', unavailable: 'quota', quota: { tokensLimit: 10, tokensRemaining: 0, resetsAt } }] });
+  assert.equal(page.byId('returnCount').textContent, '1');
+  assert.ok(page.findLast(e => e.textContent === 'Tokens · 100% used'));
 });

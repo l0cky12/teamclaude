@@ -521,6 +521,8 @@ A sidebar page goes back to the tab last open in it. A red count on a tab (Probl
 
 Overview shows the next reported reset and its local time. The account health bars show the percentage **used**. The five-hour filter picks accounts with at least 80% used by default. Change that level in Settings. Missing readings stay unknown.
 
+API keys show token and request budgets when reported. Both share one reset time and neither counts toward the five-hour warning.
+
 The three bars count accounts expected back in the next 24 hours, 24 to 48 hours and 48 to 72 hours. An account counts once, after its last blocking shared window and any known cooldown. Disabled accounts, sign-in failures and accounts with no reliable return time do not count. A model reset can appear in Next resets without bringing back a whole account. These are estimates based on the current readings.
 
 Under the headline, a red alert names the one thing that needs you, with its action. A signed-out account comes first: *demo-c@example.com is signed out. It had 44% of its week left.*, with **Sign in again**, which starts the same sign-in as the Accounts page. Where the page may not start one, the button goes to Accounts. With no signed-out account, the alert shows the first problem from the Problems tab and **See problems**.

@@ -23,6 +23,22 @@ import { logoDataUrl, logoMarkup } from './logo.js';
 import { ARCHIVO_WOFF2_BASE64 } from './dashboard-font.js';
 import { resolveSwitchThreshold, resolveFleetThreshold, resolveMaxUsage } from './model.js';
 
+/** @param {any} quota @param {string} key */
+function sharedUsage(quota, key) {
+  if (key !== 'tokens' && key !== 'requests') return quota[key];
+  var limit = quota[key + 'Limit'];
+  var left = quota[key + 'Remaining'];
+  return limit > 0 && left != null ? 1 - left / limit : null;
+}
+
+/** @param {any} account @param {any} status @param {string} key */
+function sharedLimitReached(account, status, key) {
+  var used = sharedUsage(account.quota || {}, key);
+  var threshold = resolveSwitchThreshold(account.switchThreshold, key, resolveFleetThreshold(status.switchThreshold, status.switchThresholds, key));
+  var cap = resolveMaxUsage(account.maxUsage, key);
+  return typeof used === 'number' && used >= Math.min(threshold, cap == null ? 1 : cap);
+}
+
 /**
  * A reset is a bucket event. A return requires all blocking shared
  * windows to clear, and a model-specific reset never restores a whole seat.
@@ -49,15 +65,26 @@ export function resetPlan(status, now, warning) {
     var blocked = [];
     var close = false;
     var short = false;
-    var meters = ['unified5h', 'unified7d'].map(function (key, i) {
-      var m = quotaMeter(i ? (q.planPeriod === 'monthly' ? 'Monthly' : '7-day') : '5-hour', q[key], q[key + 'Reset']);
+    /** @type {Record<string, string>} */
+    var labels = { unified5h: '5-hour', unified7d: q.planPeriod === 'monthly' ? 'Monthly' : '7-day', tokens: 'Tokens', requests: 'Requests' };
+    var budgets = ['tokens', 'requests'].filter(function (key) { return q[key + 'Limit'] > 0; });
+    var shared = q.unified5h != null || q.unified7d != null || q.unified5hReset || q.unified7dReset;
+    var keys = shared || (!budgets.length && a.type !== 'apikey') ? ['unified5h', 'unified7d'] : [];
+    // The proxy records a single reset time for both API-key dimensions.
+    var apiReset = parseTs(q.resetsAt);
+    if (budgets.length && apiReset > now) {
+      resets.push({ at: apiReset, name: a.name, label: budgets.map(function (k) { return labels[k]; }).join(' / ') });
+    }
+    keys = keys.concat(budgets);
+    if (!keys.length) keys.push('tokens', 'requests');
+    var meters = keys.map(function (key) {
+      var budget = key === 'tokens' || key === 'requests';
+      var m = quotaMeter(labels[key], sharedUsage(q, key), budget ? q.resetsAt : q[key + 'Reset']);
       var at = parseTs(m.resetAt);
-      if (at > now) resets.push({ at: at, name: a.name, label: m.label });
+      if (!budget && at > now) resets.push({ at: at, name: a.name, label: m.label });
       if (m.used != null && !(at <= now)) {
-        if (m.used >= warning) { close = true; if (!i) short = true; }
-        var threshold = resolveSwitchThreshold(a.switchThreshold, key, resolveFleetThreshold(status.switchThreshold, status.switchThresholds, key));
-        var cap = resolveMaxUsage(a.maxUsage, key);
-        if (m.used >= Math.min(threshold, cap == null ? 1 : cap)) blocked.push(at);
+        if (m.used >= warning) { close = true; if (key === 'unified5h') short = true; }
+        if (sharedLimitReached(a, status, key)) blocked.push(at);
       }
       return m;
     });
@@ -2436,12 +2463,9 @@ export function accountState(account, status, now) {
   var LIMITED = ['quota', 'exhausted', 'upstream-rejected', 'capped', 'advisor-quota', 'advisor-capped'];
   var q = a.quota || {};
   /** @param {string} bucket */
-  var spent = function (bucket) {
-    var limit = resolveSwitchThreshold(a.switchThreshold, bucket, resolveFleetThreshold(s.switchThreshold, s.switchThresholds, bucket));
-    var cap = resolveMaxUsage(a.maxUsage, bucket);
-    return typeof q[bucket] === 'number' && q[bucket] >= (cap != null && cap < limit ? cap : limit);
-  };
-  var gate = spent('unified7d') ? 'unified7dReset' : spent('unified5h') ? 'unified5hReset' : null;
+  var spent = function (bucket) { return sharedLimitReached(a, s, bucket); };
+  var gate = spent('unified7d') ? 'unified7dReset' : spent('unified5h') ? 'unified5hReset'
+    : spent('tokens') || spent('requests') ? 'resetsAt' : null;
   if (LIMITED.indexOf(why) < 0 && !COOLDOWN_UNTIL[why]) return { state: 'resting', backAt: null, limited: false };
   var limited = LIMITED.indexOf(why) >= 0 || gate != null;
   var reset = limited ? future(q[gate || 'unified5hReset']) : 0;
@@ -4657,7 +4681,7 @@ const SHARED_HELPERS = [
   codexResetsLeft, codexResetsSummary, canRedeemReset, redeemResetRequest, redeemResetOutcome, resetClickStep,
   codexResetExpiry, shortDate, resetsLeftText, resetCreditAlerts,
   meterTone, quotaMeter, exhaustedMeter, fableLabel, statesWindows, accountMeters, accountQuotaExhausted, poolSummary, accountGroup, groupLabel, providerTabs,
-  servingOnExtraUsage, fmtUntil, resolveSwitchThreshold, resolveFleetThreshold, resolveMaxUsage, accountState, resetPlan, overviewFleet, trafficScale, requestStrip,
+  servingOnExtraUsage, fmtUntil, resolveSwitchThreshold, resolveFleetThreshold, resolveMaxUsage, accountState, sharedUsage, sharedLimitReached, resetPlan, overviewFleet, trafficScale, requestStrip,
   homeClock, homeWhen, homeDayPart, homeSignedOut, homeGroups, homeHeadline, homeAlert, homeRunout, homePct, homeBroken, homeUsage, homeMoney, homeCost, homeAccountRow, homePoolRow, homeEvents,
   accountStatusText, accountInState, accountFilter, accountCard, isCurrentAccount, quotaCell, quotaRow, nextQuotaSort, quotaSection, parseTs, fmtAgo,
   mergeLogEvents, filterLogEvents, logEventFailed, logStatusChip, logSearchMatch, logTime, logRow, logEventClient, logEventTone, logReading, logCountText,
@@ -5704,6 +5728,7 @@ const PAGE = `<!doctype html>
   .watchfilters button { background:transparent; color:var(--dim); border:0; padding:7px 10px; border-radius:6px; cursor:pointer }
   .watchfilters button[aria-pressed=true],.watchfilters button:hover { color:var(--accent); background:var(--accent-bg) }
   .seat { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr); gap:20px; align-items:center; padding:14px 0; border-top:1px solid var(--line); overflow-wrap:anywhere }
+  .seat .state { grid-column:4 }
   .seat small { display:block; margin-top:4px }
   .seat .trackUsed { margin-top:6px }
   .seat b { font-size:14px }
@@ -10366,15 +10391,16 @@ ${SHARED_HELPERS}
       who.appendChild(el('b', '', a.name));
       who.appendChild(el('small', '', providerLabel(a.provider) + (a.type === 'apikey' ? ' · API key' : '') + (a.orgName ? ' · ' + a.orgName : '')));
       row.appendChild(who);
-      r.meters.forEach(function (m) { row.appendChild(usedMeter(m)); });
+      r.meters.slice(0, 2).forEach(function (m) { row.appendChild(usedMeter(m)); });
       var state = el('div', 'state');
       state.appendChild(el('b', r.label === 'Active' ? 'ready' : r.label === 'Standby' ? '' : 'caution', r.label));
       var why = r.back ? 'Back ' + fmtClock(r.back) : a.unavailable ? accountStatusText(a) : a.pausedUntil ? 'Resumes ' + fmtClock(parseTs(a.pausedUntil)) : '';
       if (a.paced) why += ' · ' + a.paced + ' paced';
       if (why) state.appendChild(el('small', '', why));
       row.appendChild(state);
-      if (r.models.length) {
+      if (r.models.length || r.meters.length > 2) {
         var caps = el('div', 'modelCaps');
+        r.meters.slice(2).forEach(function (m) { caps.appendChild(usedMeter(m)); });
         r.models.forEach(function (m) { caps.appendChild(usedMeter(quotaMeter(m.label + ' weekly', m.utilization, m.resetAt))); });
         row.appendChild(caps);
       }
@@ -10518,7 +10544,7 @@ ${SHARED_HELPERS}
   function render(s) {
     lastStatus = s;
     var plan = resetPlan(s, Date.now(), warningPercent / 100);
-    renderPulse(s, plan);
+    if (hmReachable) renderPulse(s, plan);
     renderControls(s);
     // The poll owns the threshold field except while it is being typed into:
     // rewriting it every POLL_MS would delete the operator's half-entered
@@ -11274,6 +11300,19 @@ ${SHARED_HELPERS}
     if (peer) document.getElementById('instanceText').textContent = 'Showing ' + peer + (peerUrl ? ' (' + peerUrl + ')' : '') + ', reached through ' + (self && self.name ? self.name : 'this machine') + '.';
   }
 
+  function statusUnavailable(message) {
+    var err = byId('err');
+    err.style.display = 'block';
+    err.textContent = message;
+    hmReachable = false;
+    byId('health').textContent = 'Unreachable';
+    byId('health').className = 'down';
+    byId('attention').textContent = lastStatus ? 'Connection lost. Showing the last known status.' : 'Waiting for the first status report.';
+    byId('attention').className = 'warn';
+    renderHomeMeta();
+    if (byId('keybox').style.display !== 'block') byId('app').style.display = '';
+  }
+
   // Showing a linked instance, this machine is asked first: that read is what
   // proves the key the page holds, and it lists the instances to pick from, so
   // the picker (and the way back) is there even while the one shown is down.
@@ -11296,16 +11335,7 @@ ${SHARED_HELPERS}
         });
       })
       .catch(function (e) {
-        var err = document.getElementById('err');
-        err.style.display = 'block';
-        err.textContent = 'Cannot reach the proxy: ' + e.message;
-        byId('health').textContent = 'Unreachable';
-        byId('health').className = 'down';
-        byId('attention').textContent = 'Connection lost. Showing the last known status.';
-        byId('attention').className = 'warn';
-        hmReachable = false;
-        renderHomeMeta();
-        if (document.getElementById('keybox').style.display !== 'block') document.getElementById('app').style.display = '';
+        statusUnavailable('Cannot reach the proxy: ' + e.message);
         return false;
       });
   }
@@ -11389,14 +11419,7 @@ ${SHARED_HELPERS}
         if (currentPage === 'openrouter') pollOpenRouter(false);
       })
       .catch(function (e) {
-        var err = document.getElementById('err');
-        err.style.display = 'block';
-        err.textContent = peer ? e.message : 'Cannot reach the proxy: ' + e.message;
-        hmReachable = false;
-        renderHomeMeta();
-        // The banner lives inside #app, which stays hidden until a first
-        // status lands; without this a first poll that fails is a blank page.
-        if (document.getElementById('keybox').style.display !== 'block') document.getElementById('app').style.display = '';
+        statusUnavailable(peer ? e.message : 'Cannot reach the proxy: ' + e.message);
       });
   }
 
