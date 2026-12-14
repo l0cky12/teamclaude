@@ -25,7 +25,7 @@ import { safeLine } from './safe-text.js';
 import { catalogEntry } from './provider-catalog.js';
 import {
   AcpCommandError, validateAcpCommand, parseAcpCommandLine, validateAcpEnv, parseAcpEnvLines,
-  formatAcpCommand, findProgram,
+  formatAcpCommand, findProgram, maskAcpCommand, refuseSecretArgs,
 } from './acp-command.js';
 import { probeAcpAgent } from './acp-client.js';
 
@@ -137,6 +137,16 @@ export function listAcpAgents(config) {
   return agents;
 }
 
+/**
+ * A command as one line for a page or a log line, with anything that looks
+ * like a credential hidden.
+ * @param {readonly string[]} command
+ * @returns {string}
+ */
+export function shownCommand(command) {
+  return formatAcpCommand(maskAcpCommand(command));
+}
+
 /** @param {unknown} name */
 function cleanName(name) {
   return typeof name === 'string' ? safeLine(name, 60) : '';
@@ -153,6 +163,9 @@ export function addAcpAgent(config, spec, { now = Date.now, mintId = () => rando
   const name = cleanName(spec.name);
   if (!name) throw new AcpAgentError('give the agent a name');
   const command = validateAcpCommand(spec.command);
+  // The last gate before a command is written down. A credential typed as an
+  // argument would be shown and logged from then on, so it is not saved.
+  try { refuseSecretArgs(command); } catch (err) { throw new AcpAgentError(/** @type {Error} */ (err).message); }
   const env = validateAcpEnv(spec.env);
   const existing = listAcpAgents(config);
   if (existing.length >= MAX_ACP_AGENTS) {
@@ -295,6 +308,7 @@ export class AcpAgents {
         spec = { name: cleanName(body.name) || entry.name, command: picked.command, env: { ...(entry.acp.env || {}) }, catalogId: entry.id };
       } else {
         const command = body.command != null ? validateAcpCommand(body.command) : parseAcpCommandLine(body.commandLine ?? '');
+        refuseSecretArgs(command);
         const env = body.env != null ? validateAcpEnv(body.env) : parseAcpEnvLines(body.envLines);
         spec = { name: cleanName(body.name) || safeLine(command[0].split(/[\\/]/).pop() || 'agent', 60), command, env };
       }
@@ -314,8 +328,8 @@ export class AcpAgents {
       token,
       expiresInSeconds: Math.round(ACP_CONFIRM_TTL_MS / 1000),
       name: spec.name,
-      command: spec.command,
-      commandText: formatAcpCommand(spec.command),
+      command: maskAcpCommand(spec.command),
+      commandText: shownCommand(spec.command),
       ...this.envView(spec, custom),
       custom,
       program: await this.find(spec.command[0]),
@@ -336,7 +350,7 @@ export class AcpAgents {
     let saved;
     await this.update((disk) => { saved = addAcpAgent(disk, held.spec, { now: this.now }); });
     const agent = /** @type {AcpAgentEntry} */ (saved);
-    this.log({ type: 'acp_added', message: `Coding agent "${agent.name}" registered: ${formatAcpCommand(agent.command)}` });
+    this.log({ type: 'acp_added', message: `Coding agent "${agent.name}" registered: ${shownCommand(agent.command)}` });
     return { agent: await this.agentView(agent, await this.customAllowed()) };
   }
 
@@ -377,7 +391,7 @@ export class AcpAgents {
 
     const runId = randomBytes(16).toString('hex');
     const controller = new AbortController();
-    this.log({ type: 'acp_started', message: `Coding agent "${agent.name}" started (${action === 'signin' ? 'sign-in' : 'check'}): ${formatAcpCommand(agent.command)}` });
+    this.log({ type: 'acp_started', message: `Coding agent "${agent.name}" started (${action === 'signin' ? 'sign-in' : 'check'}): ${shownCommand(agent.command)}` });
     const run = {
       id: runId, agentId: agent.id, action: /** @type {'check'|'signin'} */ (action), state: /** @type {'running'|'done'} */ ('running'),
       startedAt: this.now(), finishedAt: /** @type {number|null} */ (null), result: /** @type {Record<string, any>|null} */ (null),
@@ -482,8 +496,10 @@ export class AcpAgents {
     return {
       id: agent.id,
       name: agent.name,
-      command: agent.command,
-      commandText: formatAcpCommand(agent.command),
+      // A registered command never has a credential in it, but the config
+      // file can be edited by hand, and what is in it is still not shown.
+      command: maskAcpCommand(agent.command),
+      commandText: shownCommand(agent.command),
       ...this.envView(agent, custom),
       catalogId: agent.catalogId ?? null,
       custom,

@@ -231,7 +231,16 @@ export class ProviderSignIns {
       const entry = catalogEntry(body.provider);
       if (!entry) throw new ProviderSignInError('unknown provider');
       if (!entry.backend) throw new ProviderSignInError(entry.unsupported || `${entry.name} does not take an API key here`);
-      ({ upstream, auth } = entry.backend);
+      ({ auth } = entry.backend);
+      // A catalog address is checked like a typed one. Ollama and LM Studio
+      // are on this machine, and a proxy listening on their usual port would
+      // otherwise be saved as its own backend and send requests to itself.
+      try {
+        upstream = checkBackendUpstream(entry.backend.upstream, { selfPort: this.selfPort() });
+      } catch (err) {
+        if (!(err instanceof ProviderSignInError)) throw err;
+        throw new ProviderSignInError(`${entry.name} is expected at ${entry.backend.upstream}, and ${err.message}. Run this proxy on another port, or add ${entry.name} as a custom backend with the address it really uses`, 409);
+      }
       optional = entry.backend.keyOptional === true;
       base = entry.id;
       label = entry.name;

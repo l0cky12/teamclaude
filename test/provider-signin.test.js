@@ -284,3 +284,30 @@ test('any other Anthropic-format address can be added by hand', async () => {
   await assert.rejects(signIns.addBackend({ provider: 'custom', upstream: 'https://llm.example.com' }), refusal(400, /paste the API key/));
   assert.equal(disk.accounts.length, 2);
 });
+
+test('a catalog backend on this machine is refused when the proxy itself listens on its port', async () => {
+  for (const [provider, port] of /** @type {Array<[string, number]>} */ ([['ollama', 11434], ['lmstudio', 1234]])) {
+    const { signIns, disk, pool, events } = harness({ selfPort: port });
+    await assert.rejects(signIns.addBackend({ provider }), (err) => {
+      refusal(409, /this proxy's own address/)(err);
+      assert.match(/** @type {Error} */ (err).message, new RegExp(`localhost:${port}`));
+      assert.match(/** @type {Error} */ (err).message, /another port|custom backend/);
+      return true;
+    });
+    assert.equal(disk.accounts.length, 0, 'nothing is saved');
+    assert.equal(pool.accounts.length, 0, 'nothing joins the pool');
+    assert.deepEqual(events, []);
+
+    // One port along, the same provider is added as before.
+    const other = harness({ selfPort: port + 1 });
+    const reply = await other.signIns.addBackend({ provider });
+    assert.equal(reply.account.upstream, `http://localhost:${port}`);
+  }
+});
+
+test('every catalog backend address passes the check a typed address gets', () => {
+  for (const entry of PROVIDER_CATALOG) {
+    if (!entry.backend) continue;
+    assert.equal(checkBackendUpstream(entry.backend.upstream), entry.backend.upstream, entry.id);
+  }
+});

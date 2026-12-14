@@ -191,6 +191,102 @@ export function formatAcpCommand(argv) {
   }).join(' ');
 }
 
+/** What stands in for a value that is not shown. */
+const HIDDEN = '[hidden]';
+
+// An option or NAME whose value is a credential: `--api-key`, `-token`,
+// `OPENAI_API_KEY`, `--client-secret`. The name must end there, so a plain
+// setting such as `--max-tokens` or `--token-limit` is not taken for one.
+const SECRET_NAME = /(?:^|[-_.])(?:(?:api|access|secret|private|auth)[-_]?key|apikey|token|password|passwd|secret|credentials?)$/i;
+
+// A value that is a credential whatever it is called: the well-known key
+// prefixes and a signed token.
+const SECRET_VALUE = /^(?:bearer\s+\S|(?:sk-|ghp_|gho_|github_pat_|xai-|eyJ)[\w.+/=-]{4,})/i;
+
+// A web address that carries a password: scheme://user:password@host. It may
+// be the whole argument or the value of an option (`--url=https://...`).
+const URL_WITH_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/@:\s]*:)[^/@\s]+@/i;
+
+/**
+ * Where a command carries what looks like a credential. Each match says which
+ * argument, how much of it may still be shown, and what to call it in a
+ * message (never the value).
+ *
+ * This is a best guess from names and shapes. It finds the usual ways a key
+ * ends up on a command line; it cannot find a key with an unknown shape given
+ * to an option with an unknown name.
+ * @param {readonly string[]} argv
+ * @returns {Array<{ index: number, keep: string, tail: string, what: string }>}
+ */
+export function findSecretArgs(argv) {
+  /** @type {Array<{ index: number, keep: string, tail: string, what: string }>} */
+  const found = [];
+  // The program itself (index 0) is a name or a path, never a value.
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i];
+    const url = URL_WITH_PASSWORD.exec(arg);
+    if (url) {
+      const end = url.index + url[0].length - 1;
+      found.push({ index: i, keep: arg.slice(0, url.index + url[1].length), tail: arg.slice(end), what: 'a password inside a web address' });
+      continue;
+    }
+    const eq = arg.indexOf('=');
+    const name = eq > 0 ? arg.slice(0, eq) : arg;
+    const named = /^-{0,2}[A-Za-z][\w.-]*$/.test(name) && SECRET_NAME.test(name);
+    if (eq > 0 && eq < arg.length - 1 && (named || SECRET_VALUE.test(arg.slice(eq + 1)))) {
+      found.push({ index: i, keep: arg.slice(0, eq + 1), tail: '', what: `the value of ${name}` });
+      continue;
+    }
+    if (SECRET_VALUE.test(arg)) { found.push({ index: i, keep: '', tail: '', what: 'a key or token' }); continue; }
+    // `--api-key VALUE`: the value is the next argument, unless that is
+    // another option.
+    if (eq < 0 && named && arg.startsWith('-') && i + 1 < argv.length && !argv[i + 1].startsWith('-')) {
+      found.push({ index: i + 1, keep: '', tail: '', what: `the value of ${arg}` });
+      i++;
+    }
+  }
+  return found;
+}
+
+/**
+ * The values `findSecretArgs` found, as text, so that what an agent prints can
+ * have them taken out as well.
+ * @param {readonly string[]} argv
+ * @returns {string[]}
+ */
+export function secretArgValues(argv) {
+  return findSecretArgs(argv).map((f) => argv[f.index].slice(f.keep.length, argv[f.index].length - f.tail.length));
+}
+
+/**
+ * A copy of a command that is safe to show and to log: every value that looks
+ * like a credential is replaced. The command that is run is never this copy.
+ * @param {readonly string[]} argv
+ * @returns {string[]}
+ */
+export function maskAcpCommand(argv) {
+  const shown = [...argv];
+  for (const f of findSecretArgs(argv)) shown[f.index] = `${f.keep}${HIDDEN}${f.tail}`;
+  return shown;
+}
+
+/**
+ * Refuse a command that carries a credential as an argument.
+ *
+ * An argument is shown on the page, written to the event log and visible to
+ * every program on the machine while the agent runs. A setting (an environment
+ * variable) is stored, handed to the agent, and shown by name only.
+ * @param {readonly string[]} argv
+ */
+export function refuseSecretArgs(argv) {
+  const [first] = findSecretArgs(argv);
+  if (!first) return;
+  throw new AcpCommandError(
+    `argument ${first.index} looks like a password, key or token (${first.what}). `
+    + 'A command line is shown and logged, so do not put it there. '
+    + 'Give it to the agent as a setting instead (NAME=value), which is stored and never shown or logged');
+}
+
 /**
  * Where a program would be started from: its full path when it is one, or the
  * first match on PATH. Nothing is run to find out, only looked up, so this is

@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { ACP_AUTH_REQUIRED, ACP_PROTOCOL_VERSION, agentEnvironment, maskAgentText, probeAcpAgent } from '../src/acp-client.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ACP_AUTH_REQUIRED, ACP_PROTOCOL_VERSION, agentEnvironment, agentTextCleaner, maskAgentText, probeAcpAgent } from '../src/acp-client.js';
 import { fakeAcpCommand } from '../test-helpers/fake-acp-agent.js';
 
 // Every test here starts the fake agent (test-helpers/fake-acp-agent.js): a
@@ -27,6 +30,22 @@ function recordingSpawn(onSpawn) {
 /** Whether a process id still names a running process. */
 function alive(/** @type {number} */ pid) {
   try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+/**
+ * Whether a process is still running. A process that was killed and is only
+ * waiting for its new parent to collect it (a zombie) still answers signal 0,
+ * so where /proc says so, that one counts as stopped.
+ */
+function running(/** @type {number} */ pid) {
+  if (!alive(pid)) return false;
+  try {
+    // "pid (name) state ...": the state follows the last bracket.
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+  } catch {
+    return alive(pid);
+  }
 }
 
 test('the protocol constants are the ones ACP names', () => {
@@ -177,4 +196,114 @@ test('maskAgentText hides what looks like a credential and keeps the rest', () =
   assert.match(masked, /^failed: /);
   assert.match(masked, / end$/);
   assert.ok(maskAgentText('x'.repeat(30) + ' '.repeat(5) + 'y '.repeat(400)).length <= 300);
+});
+
+// A wrapper such as npx can exit and leave the agent it started behind. The
+// fake wrapper reports the process it left as its version.
+for (const [mode, how] of /** @type {const} */ ([
+  ['leaves-child', 'a process the wrapper left behind is stopped with it'],
+  ['leaves-stubborn-child', 'a left-behind process that ignores SIGTERM is killed'],
+])) {
+  test(`${how}, though the wrapper itself has already exited`, { skip: process.platform === 'win32' && 'Windows has no process groups' }, async () => {
+    const { started, spawnProcess } = recordingSpawn();
+    let leftPid = 0;
+    try {
+      const result = await probeAcpAgent({ command: fakeAcpCommand(mode), stopGraceMs: 150, spawnProcess });
+      assert.equal(result.ok, true, result.message);
+      assert.equal(result.signedIn, true);
+      leftPid = Number(result.agent?.version);
+      assert.ok(Number.isInteger(leftPid) && leftPid > 0, `the fake reports the second process: ${result.agent?.version}`);
+      assert.notEqual(leftPid, started[0].child.pid, 'it is a second process, not the wrapper');
+      assert.equal(started[0].child.exitCode, 0, 'the wrapper left by itself');
+      assert.equal(running(leftPid), false, 'nothing the agent started outlives the check');
+    } finally {
+      if (leftPid && alive(leftPid)) process.kill(leftPid, 'SIGKILL');
+    }
+  });
+}
+
+test('an agent that floods the client with requests and reads no answer is stopped, with a bounded queue', async () => {
+  let written = 0;
+  const { started, spawnProcess: record } = recordingSpawn();
+  const spawnProcess = /** @type {typeof spawn} */ (/** @type {unknown} */ ((/** @type {string} */ command, /** @type {readonly string[]} */ args, /** @type {Record<string, any>} */ options) => {
+    const child = record(command, args, options);
+    const stdin = /** @type {import('node:stream').Writable} */ (child.stdin);
+    const write = stdin.write.bind(stdin);
+    stdin.write = /** @type {typeof stdin.write} */ ((/** @type {any} */ chunk, /** @type {any[]} */ ...rest) => {
+      written += Buffer.byteLength(chunk);
+      return write(chunk, ...rest);
+    });
+    return child;
+  }));
+  // The timeout is far away on purpose: what ends this run is the queue limit.
+  const result = await probeAcpAgent({ command: fakeAcpCommand('floods'), timeoutMs: 110_000, spawnProcess });
+  assert.equal(result.ok, false);
+  assert.equal(result.failure, 'protocol');
+  assert.match(result.message, /does not read the answers/);
+  // The limit is 256 KB waiting in this process, on top of what the pipe
+  // itself holds. Anything near a megabyte would mean the limit did not hold.
+  assert.ok(written > 256 * 1024, `the limit was reached: ${written}`);
+  assert.ok(written < 1024 * 1024, `the answers queued for the agent stayed bounded: ${written}`);
+  assert.equal(alive(/** @type {number} */ (started[0].child.pid)), false, 'and the agent is stopped');
+});
+
+test('a value given to the agent as a setting never comes back, whichever field the agent puts it in', async () => {
+  // No shape a pattern would recognise: only knowing the value can hide it.
+  const SECRET = 'plain demo value';
+  const result = await probeAcpAgent({ command: fakeAcpCommand('echoes-secret'), env: { FAKE_ACP_EXTRA: SECRET } });
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.signedIn, false);
+  assert.ok(!JSON.stringify(result).includes(SECRET), JSON.stringify(result));
+  assert.deepEqual(result.agent, { name: 'fake [hidden]', title: 'Fake [hidden]', version: '1 [hidden]' });
+  assert.deepEqual(result.authMethods, [{ id: 'login [hidden]', name: 'Sign in as [hidden]', description: 'Uses [hidden]', type: 'agent' }]);
+  assert.match(result.stderr, /started with \[hidden\]/);
+});
+
+test('a sign-in method is named by the id that was shown, and the agent is sent its own id', async () => {
+  const SECRET = 'plain demo value';
+  // The fake signs in only for the id exactly as it offered it, secret included.
+  const result = await probeAcpAgent({ command: fakeAcpCommand('echoes-secret'), env: { FAKE_ACP_EXTRA: SECRET }, authenticate: 'login [hidden]' });
+  assert.equal(result.authenticated, true, result.message);
+  assert.equal(result.signedIn, true);
+  assert.ok(!JSON.stringify(result).includes(SECRET), JSON.stringify(result));
+});
+
+test('an argument that looks like a credential is hidden when the agent prints its own command line', async () => {
+  const VALUE = 'plain demo value';
+  const result = await probeAcpAgent({ command: [...fakeAcpCommand('echoes-args'), '--api-key', VALUE, '--acp'] });
+  assert.equal(result.ok, true, result.message);
+  assert.match(result.stderr, /arguments --api-key \[hidden\] --acp/);
+  assert.ok(!JSON.stringify(result).includes(VALUE), JSON.stringify(result));
+});
+
+test('agentTextCleaner hides configured values, longest first, and leaves short settings alone', () => {
+  const clean = agentTextCleaner({ A: 'demo-value', B: 'demo-value-longer', C: 'on', D: '1' });
+  assert.equal(clean('got demo-value-longer and demo-value, turned on 1 time'), 'got [hidden] and [hidden], turned on 1 time');
+  assert.equal(clean('token=abc stays masked by shape'), '[hidden] stays masked by shape');
+  assert.equal(agentTextCleaner()('nothing configured'), 'nothing configured');
+  assert.equal(agentTextCleaner({}, ['plain demo value'])('given plain demo value'), 'given [hidden]');
+});
+
+test('a cancel that lands while the temporary folder is being made starts nothing and leaves no folder', async () => {
+  const { started, spawnProcess } = recordingSpawn();
+  const controller = new AbortController();
+  // The folder is made under TMPDIR; a folder of this test's own shows whether
+  // anything was left in it.
+  const before = process.env.TMPDIR;
+  const own = await mkdtemp(join(tmpdir(), 'teamclaude-acp-test-'));
+  try {
+    process.env.TMPDIR = own;
+    // The call runs up to its first wait, which is the folder being made, so
+    // this abort lands exactly inside it.
+    const pending = probeAcpAgent({ command: fakeAcpCommand('signed-in'), signal: controller.signal, spawnProcess });
+    controller.abort();
+    const result = await pending;
+    assert.equal(result.failure, 'cancelled');
+    assert.equal(result.signedIn, null);
+    assert.equal(started.length, 0, 'the agent was never started');
+    assert.deepEqual(await readdir(own), [], 'the temporary folder was removed');
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before;
+    await rm(own, { recursive: true, force: true });
+  }
 });

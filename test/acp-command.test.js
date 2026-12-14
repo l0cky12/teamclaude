@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import {
   AcpCommandError, MAX_ACP_ARGS, MAX_ACP_ARG_LENGTH, MAX_ACP_ENV,
   validateAcpCommand, parseAcpCommandLine, validateAcpEnv, parseAcpEnvLines, formatAcpCommand, findProgram,
+  findSecretArgs, secretArgValues, maskAcpCommand, refuseSecretArgs,
 } from '../src/acp-command.js';
+import { PROVIDER_CATALOG } from '../src/provider-catalog.js';
+import { catalogCommands } from '../src/acp-agents.js';
 
 // A command that starts a coding agent is a list of arguments and never a
 // shell string. These are the rules the list has to pass, and the parser that
@@ -166,4 +169,79 @@ test('findProgram finds a full path or the first match on PATH, and runs nothing
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+// Every way a credential usually ends up on a command line, with the copy
+// that may be shown. None of the values is a real key.
+const SECRET_COMMANDS = /** @type {Array<[string[], string[], string]>} */ ([
+  [['agent', '--api-key', 'plain demo value'], ['agent', '--api-key', '[hidden]'], 'plain demo value'],
+  [['agent', '--api-key=demo-value-1'], ['agent', '--api-key=[hidden]'], 'demo-value-1'],
+  [['agent', '--apikey', 'demo-value-2', '--acp'], ['agent', '--apikey', '[hidden]', '--acp'], 'demo-value-2'],
+  [['agent', '-token', 'demo-value-3'], ['agent', '-token', '[hidden]'], 'demo-value-3'],
+  [['agent', '--auth-token=demo-value-4'], ['agent', '--auth-token=[hidden]'], 'demo-value-4'],
+  [['agent', '--password', 'demo-value-5'], ['agent', '--password', '[hidden]'], 'demo-value-5'],
+  [['agent', '--client-secret', 'demo-value-6'], ['agent', '--client-secret', '[hidden]'], 'demo-value-6'],
+  [['agent', '--secret_key=demo-value-7'], ['agent', '--secret_key=[hidden]'], 'demo-value-7'],
+  [['agent', 'DEMO_API_KEY=demo-value-8'], ['agent', 'DEMO_API_KEY=[hidden]'], 'demo-value-8'],
+  [['agent', '--header', 'Bearer demo-value-9'], ['agent', '--header', '[hidden]'], 'Bearer demo-value-9'],
+  [['agent', '--key', 'sk-demo-value-10'], ['agent', '--key', '[hidden]'], 'sk-demo-value-10'],
+  [['agent', '--config=ghp_demovalue11'], ['agent', '--config=[hidden]'], 'ghp_demovalue11'],
+  [['agent', 'eyJdemo.value.twelve'], ['agent', '[hidden]'], 'eyJdemo.value.twelve'],
+  [['agent', '--url', 'https://demo:demo-value-13@example.invalid/v1'], ['agent', '--url', 'https://demo:[hidden]@example.invalid/v1'], 'demo-value-13'],
+  [['agent', '--url=https://demo:demo-value-14@example.invalid/v1'], ['agent', '--url=https://demo:[hidden]@example.invalid/v1'], 'demo-value-14'],
+]);
+
+test('a credential among the arguments is found, whichever way it was written', () => {
+  for (const [command, shown, value] of SECRET_COMMANDS) {
+    assert.deepEqual(maskAcpCommand(command), shown, command.join(' '));
+    assert.deepEqual(secretArgValues(command), [value], command.join(' '));
+    assert.ok(!formatAcpCommand(maskAcpCommand(command)).includes(value));
+  }
+  const two = ['agent', '--token', 'demo-value-a', '--password=demo-value-b'];
+  assert.deepEqual(maskAcpCommand(two), ['agent', '--token', '[hidden]', '--password=[hidden]']);
+  assert.deepEqual(findSecretArgs(two).map((f) => f.index), [2, 3]);
+});
+
+test('a command with a credential in it is refused, and the refusal never quotes the value', () => {
+  for (const [command, , value] of SECRET_COMMANDS) {
+    assert.throws(() => refuseSecretArgs(command), (err) => {
+      assert.ok(err instanceof AcpCommandError);
+      assert.match(err.message, /looks like a password, key or token/);
+      assert.match(err.message, /as a setting instead/);
+      assert.ok(!err.message.includes(value), `${err.message} quotes the value`);
+      return true;
+    }, command.join(' '));
+  }
+  refused(() => refuseSecretArgs(['agent', '--api-key', 'plain demo value']), /^argument 2 .*the value of --api-key/);
+});
+
+test('an ordinary setting is not taken for a credential', () => {
+  for (const command of [
+    ['agent', '--max-tokens', '4096'],
+    ['agent', '--max-tokens=4096', '--token-limit', '10'],
+    ['agent', '--model', 'demo-model', '--acp'],
+    ['agent', '--token'],
+    ['agent', '--password', '--acp'],
+    ['agent', '--keyboard', 'us', '--monkey=1'],
+    ['agent', '--url', 'https://example.invalid/v1'],
+    ['agent', '--url', 'https://demo@example.invalid:8080/v1'],
+    ['npx', '-y', '@example/agent@1.0.0', '--experimental-acp'],
+    // The program is a path, never a value, whatever it is called.
+    ['/opt/sk-tools/token', 'acp'],
+  ]) {
+    assert.deepEqual(findSecretArgs(command), [], command.join(' '));
+    assert.deepEqual(maskAcpCommand(command), command);
+    assert.doesNotThrow(() => refuseSecretArgs(command));
+  }
+});
+
+test('no command in the built-in list is taken for one that carries a credential', () => {
+  let checked = 0;
+  for (const entry of PROVIDER_CATALOG) {
+    for (const command of catalogCommands(entry.id)) {
+      assert.deepEqual(findSecretArgs(command), [], `${entry.id}: ${command.join(' ')}`);
+      checked++;
+    }
+  }
+  assert.ok(checked >= 20, `the list was read: ${checked} commands`);
 });

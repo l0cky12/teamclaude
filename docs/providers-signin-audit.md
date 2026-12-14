@@ -206,6 +206,37 @@ For an agent that needs its vendor's CLI, the catalog reports whether the
 program is on `PATH`. It checks the file system only. It does not run the
 program.
 
+### Changes after the first review
+
+The first review of the backend found seven problems. Each is fixed and has a
+test that fails without the fix.
+
+1. `teamclaude accounts` asked Anthropic for a profile with every stored
+   bearer token. A vendor key stored in the bearer shape (and a Codex or Grok
+   token) was therefore sent to Anthropic. The command now asks only for a
+   Claude subscription login. `test/cli-accounts-profile.test.js` runs the
+   real command behind a recording proxy.
+2. A wrapper that exits by itself could leave the agent it started running.
+   The whole process group is now stopped whether or not the wrapper is still
+   there. A process that calls `setsid` leaves the group; that limit is
+   documented.
+3. The log held a command's arguments as typed, and a client key can read the
+   log. A command with an argument that looks like a credential is now
+   refused at registration, and a hand-edited one is masked wherever it is
+   shown or logged. Recognition is by name and shape, so it is a best guess.
+4. An agent could print the value of one of its settings, in any field. Every
+   text that comes from an agent now has the configured values (6 characters
+   or longer) replaced before the shape-based masking runs. A sign-in method
+   is shown with a cleaned id, and the agent is sent its own id.
+5. An agent that sent requests and never read the answers made the answers
+   pile up in memory. The run now ends when 256 KB are waiting.
+6. A cancel that arrived while the temporary folder was being made was
+   missed, and the agent started anyway. The cancel is now checked again
+   before the start, and the folder is removed.
+7. A vendor from the built-in list with an address on this machine skipped
+   the check that refuses the proxy's own address. It goes through the same
+   check as a typed address now.
+
 ## What could not be confirmed
 
 - Muse Code's model API address.

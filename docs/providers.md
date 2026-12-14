@@ -53,7 +53,13 @@ What happens when a key is saved:
   never sent back to the dashboard, and it is not written to the log.
 - `"provider":"custom"` takes an `upstream` address of your own and an `auth`
   of `bearer` or `x-api-key`, for a vendor that is not on the list.
-- An address that points back at the proxy is refused.
+- An address that points back at the proxy is refused. That includes a
+  vendor from the list whose address is on this machine (Ollama, LM Studio)
+  when the proxy itself listens on that port.
+- `teamclaude accounts` lists such an account as
+  `deepseek (backend, api.deepseek.com)`. The key is sent to that vendor only.
+  The command asks Anthropic for a profile only for a Claude subscription
+  login, never for a vendor key or a Codex or Grok login.
 
 One limit to know about: a key for a vendor that wants an `Authorization:
 Bearer` header is stored the way a subscription token is stored. It counts
@@ -104,8 +110,21 @@ Rules for a typed command:
   would interpret (`|`, `&`, `;`, `$`, backticks, redirects) is refused.
 - At most 32 arguments. The program is a name found on `PATH` or a full path.
 - Settings (`--env NAME=value`) are passed to the agent. Their values are
-  never shown again, in the dashboard, the log or an error. Put a secret in a
-  setting, not in an argument: the command line itself is shown and logged.
+  never shown again, in the dashboard, the log or an error. If the agent
+  prints a setting's value (6 characters or longer), TeamClaude replaces it
+  with `[hidden]` before showing what the agent said.
+- A password, key or token goes in a setting, never in an argument. A command
+  line is shown and logged, and every program on the machine can read it
+  while the agent runs. TeamClaude refuses to register a command when an
+  argument looks like a credential: an option such as `--api-key`, `--token`,
+  `--password` or `--client-secret` with a value, a value that starts like a
+  known key (`sk-`, `ghp_`, `Bearer ...`), or a web address with a password
+  in it. This is a best guess from names and shapes. A key with an unusual
+  shape, given to an option with an unusual name, is not recognised, so the
+  rule above is still yours to follow.
+- If you add such an argument by editing the config file yourself, the agent
+  still starts with it. The dashboard, `teamclaude acp list` and the log show
+  `[hidden]` in its place.
 - TeamClaude's own environment variables are not passed to the agent.
 
 ### Who may do this
@@ -116,6 +135,26 @@ Rules for a typed command:
 - A client key cannot add a provider key or touch an agent.
 - Another web page cannot do either (the cross-site check refuses it).
 - Every add, removal and start is written to the proxy log with the command.
+  A client key can read that log, which is why a credential is never allowed
+  in a command.
+
+### What a check leaves behind
+
+Nothing, as far as TeamClaude can arrange it:
+
+- The agent runs in an empty temporary folder, which is removed afterwards.
+- When the answer is in, TeamClaude stops the agent and everything the agent
+  started. A wrapper such as `npx` can exit and leave the real agent running,
+  so TeamClaude stops the whole process group: first by closing the agent's
+  input, then with a stop signal, then by force.
+- One limit: a program that deliberately moves itself into a new session
+  (`setsid`) leaves the group, and TeamClaude cannot find it afterwards.
+- Windows has no process groups, so there only the program TeamClaude started
+  is stopped.
+- An agent that sends requests without reading the answers is stopped once
+  256 KB of answers are waiting for it, and the check reports that the
+  program does not speak ACP.
+- Cancelling a check before the agent has started starts nothing.
 
 ### What a coding agent cannot do here
 

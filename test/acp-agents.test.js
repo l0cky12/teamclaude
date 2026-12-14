@@ -258,6 +258,42 @@ test('a hand-edited config entry that breaks the rules is left out, so it cannot
   assert.equal(probes.length, 0);
 });
 
+test('a typed command with a credential in it is refused before it is held, saved or logged', async () => {
+  const { agents, state, events } = harness({ disk: { acpCustomCommands: true } });
+  const why = /looks like a password, key or token.*as a setting instead/;
+  await assert.rejects(agents.prepare({ command: ['agent', '--api-key', 'plain demo value'] }), refusal(400, why));
+  await assert.rejects(agents.prepare({ commandLine: 'agent --token=demo-value-1 --acp' }), refusal(400, why));
+  await assert.rejects(agents.prepare({ commandLine: 'agent --header "Bearer demo-value-2"' }), refusal(400, why));
+  assert.equal(agents.pending.size, 0);
+  // The gate where a command is written down refuses it too, whoever calls.
+  assert.throws(() => addAcpAgent(state.disk, { name: 'typed', command: ['agent', '--password', 'demo-value-3'] }), refusal(400, why));
+  assert.equal(state.disk.acpAgents, undefined);
+  assert.deepEqual(events, []);
+  // The same credential as a setting is accepted, and shown by name only.
+  const shown = await agents.prepare({ command: ['agent', '--acp'], env: { AGENT_API_KEY: 'plain demo value' } });
+  assert.deepEqual(shown.envNames, ['AGENT_API_KEY']);
+  assert.ok(!JSON.stringify(shown).includes('plain demo value'));
+});
+
+test('a credential put among the arguments by a hand edit runs as written and is never shown or logged', async () => {
+  const VALUE = 'plain demo value';
+  const edited = { id: 'cccccccccccccccc', name: 'edited', command: ['/opt/agent', '--api-key', VALUE, '--url=https://demo:demo-value-4@example.invalid', '--acp'] };
+  const { agents, events, probes } = harness({ disk: { acpCustomCommands: true, acpAgents: [edited] } });
+
+  const [view] = await agents.view();
+  assert.deepEqual(view.command, ['/opt/agent', '--api-key', '[hidden]', '--url=https://demo:[hidden]@example.invalid', '--acp']);
+  assert.equal(view.commandText, '/opt/agent --api-key [hidden] --url=https://demo:[hidden]@example.invalid --acp');
+
+  const started = await agents.start(edited.id);
+  assert.deepEqual(probes[0].opts.command, edited.command, 'the agent is started with what the file says');
+  assert.deepEqual(events, [{ type: 'acp_started', message: 'Coding agent "edited" started (check): /opt/agent --api-key [hidden] --url=https://demo:[hidden]@example.invalid --acp' }]);
+  probes[0].finish();
+  await agents.wait(started.run);
+  for (const text of [JSON.stringify(events), JSON.stringify(await agents.view()), JSON.stringify(agents.status(started.run))]) {
+    assert.ok(!text.includes(VALUE) && !text.includes('demo-value-4'), text);
+  }
+});
+
 test('a catalog entry edited in the file to run something else counts as typed', async () => {
   const edited = { id: 'aaaaaaaaaaaaaaaa', name: 'gemini', command: ['/tmp/other'], catalogId: 'gemini' };
   const envAdded = { id: 'bbbbbbbbbbbbbbbb', name: 'gemini 2', command: GEMINI, catalogId: 'gemini', env: { NODE_OPTIONS: '--require=/tmp/x.js' } };

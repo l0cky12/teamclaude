@@ -36,7 +36,7 @@ import { ProviderSignIns } from './provider-signin.js';
 import { AcpAgents, readAcpSettings } from './acp-agents.js';
 import { runProvidersCommand, runAcpCommand } from './providers-cli.js';
 import { createAccountRemover, serialQueue } from './account-removal.js';
-import { providerOf, DEFAULT_PROVIDER, canServeProvider } from './provider.js';
+import { providerOf, DEFAULT_PROVIDER, canServeProvider, PROVIDERS } from './provider.js';
 import { syncAccountsFromDisk } from './sync-accounts.js';
 import { mergeAccountsForSave, syncRefreshedTokens, removedAccountIds, clearRemovedAccountIds, clearAddedAccountIds, markAccountRemoved, configIndexFor } from './account-pairing.js';
 import { ensureAccountIds, accountIdsComplete } from './account-id.js';
@@ -2607,10 +2607,12 @@ async function accountsCommand() {
     });
   }
 
-  // Fetch profiles in parallel for all OAuth accounts
+  // Fetch profiles in parallel, for Claude logins only. The profile endpoint
+  // is Anthropic's: a backend's key (a bearer account with its own `upstream`)
+  // or a Codex or Grok token must never be sent there.
   const profiles = await Promise.all(
     config.accounts.map(a =>
-      a.type === 'oauth' && a.accessToken ? fetchProfile(a.accessToken, accountRouting(a, localListener(config))) : null
+      hasClaudeProfile(a) ? fetchProfile(a.accessToken, accountRouting(a, localListener(config))) : null
     )
   );
 
@@ -2690,6 +2692,15 @@ async function accountsCommand() {
       continue;
     }
 
+    // No Claude profile to ask for: name what the account is instead of
+    // reporting a profile that was never requested as unknown.
+    if (!hasClaudeProfile(a) && (a.upstream || providerOf(a) !== DEFAULT_PROVIDER)) {
+      const kind = a.upstream ? `backend, ${backendHostLabel(a.upstream)}` : PROVIDERS[providerOf(a)].label;
+      console.log(`  [${i + 1}] ${a.name} (${kind})`);
+      if (routeTag) console.log(`       Route: ${routeTag}`);
+      continue;
+    }
+
     // OAuth account
     const hasProfile = p && !p.error;
     const tier = hasProfile ? (p.hasClaudeMax ? 'Max' : p.hasClaudePro ? 'Pro' : 'subscription') : null;
@@ -2713,6 +2724,26 @@ async function accountsCommand() {
       }
     }
   }
+}
+
+/**
+ * Whether an account is a Claude login, the only kind Anthropic's profile
+ * endpoint knows. A backend key stored as a bearer account, and a Codex or
+ * Grok login, are `oauth` entries too, and their credential belongs to another
+ * service.
+ * @param {Record<string, any>} a
+ */
+function hasClaudeProfile(a) {
+  return a.type === 'oauth' && !!a.accessToken && !a.upstream && providerOf(a) === DEFAULT_PROVIDER;
+}
+
+/**
+ * The host of a backend's address, for a row in `accounts`. Never the whole
+ * address: a hand-written one can carry a user name and password.
+ * @param {any} upstream
+ */
+function backendHostLabel(upstream) {
+  try { return new URL(String(upstream)).host; } catch { return 'unreadable address'; }
 }
 
 // ── accounts export / import ────────────────────────────────

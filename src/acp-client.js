@@ -12,13 +12,15 @@
 //
 // The agent is given no file or terminal access, and any request it sends
 // back is answered "method not found". It is started without a shell, in an
-// empty temporary folder, and is stopped as soon as the answer is in.
+// empty temporary folder, and is stopped, with anything it started, as soon as
+// the answer is in.
 
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { safeLine } from './safe-text.js';
+import { secretArgValues } from './acp-command.js';
 
 /** The protocol version this client speaks. */
 export const ACP_PROTOCOL_VERSION = 1;
@@ -30,6 +32,16 @@ export const ACP_AUTH_REQUIRED = -32000;
 // without limit while it does.
 const MAX_LINE_BYTES = 1024 * 1024;
 const STDERR_KEEP = 4000;
+// The most this client queues for an agent that is not reading. Every request
+// an agent sends gets a short refusal back, so an agent that keeps asking and
+// never reads would otherwise make the proxy hold an ever longer queue.
+const MAX_UNREAD_BYTES = 256 * 1024;
+// A configured value shorter than this is not treated as a secret to hide in
+// what the agent says: "1", "on" and "true" are settings, and hiding every
+// "on" in a message would only garble it.
+const MIN_SECRET_LENGTH = 6;
+// How often the agent's process group is looked at while it is being stopped.
+const GROUP_POLL_MS = 20;
 
 /** Why an exchange with an agent ended early. Never leaves this module. */
 class ProbeFailure extends Error {
@@ -100,20 +112,51 @@ export function maskAgentText(text, max = 300) {
 }
 
 /**
- * @param {unknown} raw
- * @returns {AcpAuthMethod[]}
+ * A cleaner for everything one agent says: its configured environment values
+ * are taken out first, then `maskAgentText` hides what looks like a credential.
+ *
+ * The patterns alone are not enough. A key the owner gave the agent as a
+ * setting can have any shape, and the agent is free to print it on stderr or
+ * put it in its own name, where no pattern would recognise it.
+ * @param {Record<string, string>} [env]  the agent's extra environment
+ * @param {readonly string[]} [more]  other values to hide, such as a
+ *   credential found among the command's arguments
+ * @returns {(text: unknown, max?: number) => string}
  */
-function readAuthMethods(raw) {
+export function agentTextCleaner(env = {}, more = []) {
+  // Longest first, so a value that contains another one is replaced whole.
+  const secrets = [...new Set([...Object.values(env), ...more])]
+    .filter((v) => typeof v === 'string' && v.length >= MIN_SECRET_LENGTH)
+    .sort((a, b) => b.length - a.length);
+  return (text, max = 300) => {
+    let cleaned = String(text ?? '');
+    for (const secret of secrets) cleaned = cleaned.split(secret).join('[hidden]');
+    return maskAgentText(cleaned, max);
+  };
+}
+
+/**
+ * The sign-in methods an agent offers, cleaned for a page, each with the id
+ * the agent really used. The cleaned id is what is shown and what a caller
+ * names; the raw one is what `authenticate` must carry, and it stays here.
+ * @param {unknown} raw
+ * @param {(text: unknown, max?: number) => string} clean
+ * @returns {Array<{ shown: AcpAuthMethod, rawId: string }>}
+ */
+function readAuthMethods(raw, clean) {
   if (!Array.isArray(raw)) return [];
-  /** @type {AcpAuthMethod[]} */
+  /** @type {Array<{ shown: AcpAuthMethod, rawId: string }>} */
   const methods = [];
   for (const m of raw.slice(0, 16)) {
     if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !m.id) continue;
     methods.push({
-      id: safeLine(m.id, 80),
-      name: safeLine(typeof m.name === 'string' && m.name ? m.name : m.id, 80),
-      description: safeLine(typeof m.description === 'string' ? m.description : '', 240),
-      type: m.type === 'terminal' ? 'terminal' : 'agent',
+      rawId: m.id,
+      shown: {
+        id: clean(m.id, 80),
+        name: clean(typeof m.name === 'string' && m.name ? m.name : m.id, 80),
+        description: clean(typeof m.description === 'string' ? m.description : '', 240),
+        type: m.type === 'terminal' ? 'terminal' : 'agent',
+      },
     });
   }
   return methods;
@@ -146,12 +189,22 @@ export async function probeAcpAgent({
     ok: false, failure: null, message: '', agent: null, protocolVersion: null,
     authMethods: [], signedIn: null, authenticated: null, stderr: '',
   };
-  if (signal?.aborted) return { ...result, failure: 'cancelled', message: 'cancelled before the agent was started' };
+  const cancelledEarly = () => ({ ...result, failure: /** @type {const} */ ('cancelled'), message: 'cancelled before the agent was started' });
+  if (signal?.aborted) return cancelledEarly();
+  // An argument that looks like a credential is hidden as well: an agent may
+  // print its own command line.
+  const clean = agentTextCleaner(env, secretArgValues(command));
 
   // An empty folder of its own: an agent told to open a session reads the
   // folder it is pointed at, and the proxy's working folder is none of its
   // business.
   const cwd = await mkdtemp(join(tmpdir(), 'teamclaude-acp-'));
+  // Making the folder took a moment, and a cancel that arrived in it has no
+  // listener yet. Without this second look the agent would still be started.
+  if (signal?.aborted) {
+    await rm(cwd, { recursive: true, force: true }).catch(() => {});
+    return cancelledEarly();
+  }
   /** @type {import('node:child_process').ChildProcess} */
   let child;
   try {
@@ -167,13 +220,16 @@ export async function probeAcpAgent({
     });
   } catch (err) {
     await rm(cwd, { recursive: true, force: true }).catch(() => {});
-    return { ...result, failure: 'spawn-failed', message: `the program could not be started: ${maskAgentText(/** @type {Error} */ (err).message)}` };
+    return { ...result, failure: 'spawn-failed', message: `the program could not be started: ${clean(/** @type {Error} */ (err).message)}` };
   }
 
   let stderr = '';
   let buffer = '';
   let nextId = 1;
   let exited = false;
+  // Set once the exchange is over: nothing more is read from or written to
+  // the agent while it is being stopped.
+  let finished = false;
   /** @type {Map<number, { resolve: (m: Record<string, any>) => void }>} */
   const waiting = new Map();
   /** @type {(failure: NonNullable<AcpProbeResult['failure']>, message: string) => void} */
@@ -183,8 +239,15 @@ export async function probeAcpAgent({
   failed.catch(() => {}); // a failure after the exchange finished has nobody waiting on it
 
   const send = (/** @type {Record<string, any>} */ message) => {
-    if (exited || !child.stdin || child.stdin.destroyed) return;
+    if (exited || finished || !child.stdin || child.stdin.destroyed) return;
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+    // What the agent has not read yet waits in this process. An agent that
+    // keeps sending requests and reads none of the answers is stopped here,
+    // before that queue can grow without limit.
+    if (child.stdin.writableLength > MAX_UNREAD_BYTES) {
+      finished = true;
+      fail('protocol', 'the program keeps sending requests and does not read the answers, which is not ACP');
+    }
   };
   const request = (/** @type {string} */ method, /** @type {Record<string, any>} */ params) => {
     const id = nextId++;
@@ -211,12 +274,14 @@ export async function probeAcpAgent({
 
   child.stdout?.setEncoding('utf8');
   child.stdout?.on('data', (/** @type {string} */ chunk) => {
+    if (finished) return;
     buffer += chunk;
     let at;
     while ((at = buffer.indexOf('\n')) !== -1) {
       const line = buffer.slice(0, at);
       buffer = buffer.slice(at + 1);
       onLine(line);
+      if (finished) { buffer = ''; return; }
     }
     if (buffer.length > MAX_LINE_BYTES) {
       buffer = '';
@@ -236,7 +301,7 @@ export async function probeAcpAgent({
     child.once('error', (/** @type {NodeJS.ErrnoException} */ err) => {
       exited = true;
       if (err.code === 'ENOENT') fail('not-found', `"${safeLine(command[0], 80)}" was not found on this machine. Install it, or give its full path`);
-      else fail('spawn-failed', `the program could not be started: ${maskAgentText(err.message)}`);
+      else fail('spawn-failed', `the program could not be started: ${clean(err.message)}`);
       resolve();
     });
     child.once('close', (code, sig) => {
@@ -250,6 +315,8 @@ export async function probeAcpAgent({
   timer.unref?.();
   const onAbort = () => fail('cancelled', 'cancelled');
   signal?.addEventListener('abort', onAbort, { once: true });
+  // A signal that is already aborted never fires its event again.
+  if (signal?.aborted) onAbort();
 
   try {
     const init = await request('initialize', {
@@ -258,34 +325,38 @@ export async function probeAcpAgent({
       clientInfo: { name: 'teamclaude', title: 'TeamClaude', version: clientVersion },
     });
     if (init.error || !init.result || typeof init.result !== 'object') {
-      throw new ProbeFailure('protocol', `the program refused the ACP handshake: ${maskAgentText(init.error?.message ?? 'no result')}`);
+      throw new ProbeFailure('protocol', `the program refused the ACP handshake: ${clean(init.error?.message ?? 'no result')}`);
     }
     const info = init.result.agentInfo && typeof init.result.agentInfo === 'object' ? init.result.agentInfo : {};
     result.ok = true;
     result.protocolVersion = Number.isInteger(init.result.protocolVersion) ? init.result.protocolVersion : null;
+    // The agent's own words about itself are text from another program like
+    // any other: they are shown on a page and kept, so they are cleaned too.
     result.agent = {
-      name: safeLine(typeof info.name === 'string' ? info.name : '', 80),
-      title: safeLine(typeof info.title === 'string' ? info.title : '', 80),
-      version: safeLine(typeof info.version === 'string' ? info.version : '', 40),
+      name: clean(typeof info.name === 'string' ? info.name : '', 80),
+      title: clean(typeof info.title === 'string' ? info.title : '', 80),
+      version: clean(typeof info.version === 'string' ? info.version : '', 40),
     };
-    result.authMethods = readAuthMethods(init.result.authMethods);
+    const methods = readAuthMethods(init.result.authMethods, clean);
+    result.authMethods = methods.map((m) => m.shown);
 
     if (authenticate != null) {
-      const method = result.authMethods.find((m) => m.id === authenticate);
+      // The caller names a method by the id it was shown.
+      const method = methods.find((m) => m.shown.id === authenticate);
       if (!method) {
         result.authenticated = false;
         result.message = 'the agent does not offer that sign-in method';
         return result;
       }
-      if (method.type === 'terminal') {
+      if (method.shown.type === 'terminal') {
         result.authenticated = false;
         result.message = 'that sign-in method runs in a terminal. Run the agent\'s own sign-in command there, then check again';
         return result;
       }
-      const auth = await request('authenticate', { methodId: authenticate });
+      const auth = await request('authenticate', { methodId: method.rawId });
       result.authenticated = !auth.error;
       if (auth.error) {
-        result.message = `the agent did not complete the sign-in: ${maskAgentText(auth.error.message ?? 'no reason given')}`;
+        result.message = `the agent did not complete the sign-in: ${clean(auth.error.message ?? 'no reason given')}`;
         return result;
       }
     }
@@ -298,7 +369,7 @@ export async function probeAcpAgent({
       result.signedIn = false;
       result.message = 'the agent started and says it needs a sign-in';
     } else {
-      result.message = `the agent started, but would not open a session: ${maskAgentText(session.error?.message ?? 'no reason given')}`;
+      result.message = `the agent started, but would not open a session: ${clean(session.error?.message ?? 'no reason given')}`;
     }
     return result;
   } catch (err) {
@@ -307,41 +378,86 @@ export async function probeAcpAgent({
     result.message = err.message;
     return result;
   } finally {
+    finished = true;
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
     await stopAgent(child, gone, () => exited, stopGraceMs);
-    result.stderr = maskAgentText(stderr.split(/\r?\n/).filter(Boolean).slice(-3).join(' | '));
+    result.stderr = clean(stderr.split(/\r?\n/).filter(Boolean).slice(-3).join(' | '));
     await rm(cwd, { recursive: true, force: true }).catch(() => {});
   }
 }
 
 /**
- * Stop an agent: close its stdin (the protocol's way to end), then signal its
- * process group, then kill it. Resolves once the process is gone.
+ * Whether any process is left in a process group. Signal 0 delivers nothing
+ * and only reports. EPERM means a process is there that this user may not
+ * signal, which still counts as there.
+ * @param {number} pgid
+ */
+function groupAlive(pgid) {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    return /** @type {NodeJS.ErrnoException} */ (err).code === 'EPERM';
+  }
+}
+
+/**
+ * Stop an agent and everything it started: close its stdin (the protocol's
+ * way to end), then signal its process group, then kill the group.
+ *
+ * The program this client started is often only a wrapper (`npx`, a shell
+ * script) around the real agent. A wrapper that has exited says nothing about
+ * what it left behind, so the group is looked at by itself: the stop is over
+ * when the program is gone and its group is empty, not when the program
+ * closes. A process that moved itself into a new session is out of the group
+ * and out of reach; nothing short of a container can follow it.
+ *
+ * Windows has no process groups to signal, so only the program itself is
+ * stopped there.
  * @param {import('node:child_process').ChildProcess} child
  * @param {Promise<void>} gone
  * @param {() => boolean} isGone
  * @param {number} graceMs
  */
 async function stopAgent(child, gone, isGone, graceMs) {
-  if (isGone()) return;
-  try { child.stdin?.end(); } catch { /* already closed */ }
-  const signalGroup = (/** @type {NodeJS.Signals} */ sig) => {
-    if (isGone() || child.pid == null) return;
+  const pid = child.pid;
+  const grouped = process.platform !== 'win32' && pid != null;
+  const stopped = () => isGone() && !(grouped && groupAlive(/** @type {number} */ (pid)));
+  const signalAll = (/** @type {NodeJS.Signals} */ sig) => {
+    if (pid == null) return;
     try {
-      if (process.platform === 'win32') child.kill(sig);
-      else process.kill(-child.pid, sig);
+      if (grouped) process.kill(-pid, sig);
+      else child.kill(sig);
     } catch {
-      try { child.kill(sig); } catch { /* gone */ }
+      if (!isGone()) try { child.kill(sig); } catch { /* gone */ }
     }
   };
-  for (const sig of /** @type {Array<NodeJS.Signals|null>} */ ([null, 'SIGTERM', 'SIGKILL'])) {
-    if (sig) signalGroup(sig);
-    /** @type {NodeJS.Timeout|undefined} */
-    let timer;
-    const waited = new Promise((resolve) => { timer = setTimeout(resolve, graceMs); });
-    await Promise.race([gone, waited]);
-    clearTimeout(timer);
-    if (isGone()) return;
+  // Wait for the stop, at most `ms`. The program's own exit is an event; its
+  // group emptying is not, so the group is looked at every few milliseconds.
+  const settle = async (/** @type {number} */ ms) => {
+    const deadline = Date.now() + ms;
+    while (!stopped()) {
+      const left = deadline - Date.now();
+      if (left <= 0) return;
+      /** @type {NodeJS.Timeout|undefined} */
+      let timer;
+      const waited = new Promise((resolve) => { timer = setTimeout(resolve, Math.min(left, GROUP_POLL_MS)); });
+      await (isGone() ? waited : Promise.race([gone, waited]));
+      clearTimeout(timer);
+    }
+  };
+
+  if (stopped()) return;
+  // A program that is still there gets the polite stop first. Once it has
+  // gone, closing its stdin tells nobody anything: what is left gets a signal.
+  if (!isGone()) {
+    try { child.stdin?.end(); } catch { /* already closed */ }
+    await settle(graceMs);
+  }
+  for (const sig of /** @type {NodeJS.Signals[]} */ (['SIGTERM', 'SIGKILL'])) {
+    if (stopped()) return;
+    signalAll(sig);
+    await settle(graceMs);
   }
 }

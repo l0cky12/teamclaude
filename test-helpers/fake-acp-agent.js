@@ -5,6 +5,7 @@
 // It lives outside `test/` so `node --test` does not run it as a test file.
 // Start it with `fakeAcpCommand(mode)`.
 
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 /** Every way the fake can behave. */
@@ -21,6 +22,11 @@ export const FAKE_ACP_MODES = Object.freeze([
   'stubborn',      // never answers, and ignores stdin closing and SIGTERM
   'noisy',         // prints a banner and a non-JSON line on stdout before answering
   'reports-env',   // puts what it sees of its environment and folder in its version
+  'leaves-child',  // a wrapper: starts a second process, reports its pid as the version, and exits by itself once a session is open
+  'leaves-stubborn-child', // the same, with a second process that ignores SIGTERM
+  'floods',        // sends requests without end and never reads an answer
+  'echoes-secret', // repeats FAKE_ACP_EXTRA on stderr, in its name, title and version, and in its sign-in method
+  'echoes-args',   // repeats the arguments after the mode on stderr, then answers like signed-in
 ]);
 
 /**
@@ -55,10 +61,46 @@ function main() {
     process.stdout.write('Fake Agent v1 starting\n');
     process.stdout.write('{not json\n');
   }
+  if (mode === 'floods') {
+    // Stdin is never read, so the client's answers pile up on its side.
+    let n = 0;
+    const pump = () => {
+      for (let i = 0; i < 200; i++) send({ id: n++, method: 'fs/read_text_file', params: { path: '/etc/hostname' } });
+      setImmediate(pump);
+    };
+    process.stdout.on('error', () => process.exit(0));
+    pump();
+    return;
+  }
 
-  const authMethods = mode === 'terminal-auth'
+  // The process a wrapper leaves behind. It shares none of the client's pipes
+  // (the way a daemonised helper closes what it inherited), stays in the
+  // wrapper's process group, and gives up by itself after a minute so a
+  // failing test cannot leave it running for good.
+  const wrapper = mode === 'leaves-child' || mode === 'leaves-stubborn-child';
+  /** @type {import('node:child_process').ChildProcess|null} */
+  let left = null;
+  /** @type {Promise<void>} */
+  let leftReady = Promise.resolve();
+  if (wrapper) {
+    const script = `${mode === 'leaves-stubborn-child' ? "process.on('SIGTERM', () => {});" : ''}
+      setTimeout(() => process.exit(0), 60000);
+      process.stdout.write('ready\\n');`;
+    left = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+    // Answer nothing until the second process has its signal handler in place.
+    leftReady = new Promise((resolve) => { left?.stdout?.once('data', () => resolve()); });
+  }
+
+  const secret = process.env.FAKE_ACP_EXTRA ?? '';
+  if (mode === 'echoes-secret') process.stderr.write(`fake agent: started with ${secret}\n`);
+  if (mode === 'echoes-args') process.stderr.write(`fake agent: arguments ${process.argv.slice(3).join(' ')}\n`);
+
+  let authMethods = mode === 'terminal-auth'
     ? [{ id: 'tty', name: 'Sign in from a terminal', type: 'terminal' }]
     : [{ id: 'login', name: 'Sign in with Fake', description: 'Opens the fake sign-in' }];
+  if (mode === 'echoes-secret') {
+    authMethods = [{ id: `login ${secret}`, name: `Sign in as ${secret}`, description: `Uses ${secret}` }];
+  }
 
   const answerInitialize = (/** @type {Record<string, any>} */ message) => {
     // Short on purpose: a client is free to shorten a version it shows.
@@ -72,7 +114,9 @@ function main() {
       id: message.id,
       result: {
         protocolVersion: 1,
-        agentInfo: { name: 'fake-agent', title: 'Fake Agent', version: mode === 'reports-env' ? seen : '1.2.3' },
+        agentInfo: mode === 'echoes-secret'
+          ? { name: `fake ${secret}`, title: `Fake ${secret}`, version: `1 ${secret}` }
+          : { name: 'fake-agent', title: 'Fake Agent', version: wrapper ? String(left?.pid) : mode === 'reports-env' ? seen : '1.2.3' },
         authMethods,
       },
     });
@@ -94,7 +138,13 @@ function main() {
         send({ method: 'session/update', params: { note: 'hello' } });
         return send({ id: 'ask-1', method: 'fs/read_text_file', params: { path: '/etc/hostname' } });
       }
+      if (wrapper) return void leftReady.then(() => answerInitialize(message));
       return answerInitialize(message);
+    }
+    if (mode === 'echoes-secret' && message.method === 'authenticate') {
+      // Only the id exactly as this agent offered it signs in.
+      authenticated = message.params?.methodId === `login ${secret}`;
+      return send(authenticated ? { id: message.id, result: {} } : { id: message.id, error: { code: -32602, message: `no method for ${secret}` } });
     }
     if (message.method === 'authenticate') {
       if (mode === 'terminal-auth') process.stderr.write('fake agent: a client sent authenticate for a terminal method\n');
@@ -104,8 +154,13 @@ function main() {
     }
     if (message.method === 'session/new') {
       if (mode === 'no-session') return send({ id: message.id, error: { code: -32603, message: 'workspace is not trusted' } });
-      if ((mode === 'needs-login' || mode === 'login-fails' || mode === 'terminal-auth') && !authenticated) {
+      if ((mode === 'needs-login' || mode === 'login-fails' || mode === 'terminal-auth' || mode === 'echoes-secret') && !authenticated) {
         return send({ id: message.id, error: { code: -32000, message: 'Authentication required' } });
+      }
+      if (wrapper) {
+        // The wrapper is done once the session is open, and leaves its second
+        // process running.
+        return void process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { sessionId: 'fake-session-1' } })}\n`, () => process.exit(0));
       }
       return send({ id: message.id, result: { sessionId: 'fake-session-1' } });
     }

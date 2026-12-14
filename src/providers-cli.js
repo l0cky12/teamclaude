@@ -12,7 +12,7 @@
 
 import { PROVIDER_CATALOG, searchCatalog, entryKinds } from './provider-catalog.js';
 import { AcpAgentError, listAcpAgents, setAcpCustomCommands, isCustomAgent } from './acp-agents.js';
-import { formatAcpCommand } from './acp-command.js';
+import { formatAcpCommand, maskAcpCommand } from './acp-command.js';
 
 export const PROVIDERS_USAGE = [
   'Usage: teamclaude providers [text]          List what can be signed in and how; text narrows the list',
@@ -241,7 +241,7 @@ export async function runAcpCommand(args, { agents, config, update, io, interact
         io.out(`Removed "${agent.name}". The program itself and its login are untouched.`);
         return 0;
       }
-      io.out(`Starting "${agent.name}": ${formatAcpCommand(agent.command)}`);
+      io.out(`Starting "${agent.name}": ${formatAcpCommand(maskAcpCommand(agent.command))}`);
       const { run } = await agents.start(agent.id, { action: 'check' });
       const status = await agents.wait(run);
       const result = status.result || {};

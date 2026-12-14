@@ -403,3 +403,51 @@ test('end to end: pasted keys reach a fake vendor with the right header, and a f
     vendor.close();
   }
 });
+
+test('a client key reading the event log never sees a credential that sits among an agent\'s arguments', async () => {
+  const VALUE = 'plain demo value';
+  // Registration refuses such a command, so the only way in is a hand edit of
+  // the config file, which is what this is.
+  const edited = { id: 'dddddddddddddddd', name: 'Edited agent', command: [...fakeAcpCommand('echoes-args'), '--api-key', VALUE, '--acp'] };
+  const server = await spawnServer({
+    config: () => ({
+      proxy: { apiKey: KEY, clientKeys: [{ name: 'demo-client', key: CLIENT_KEY }] },
+      upstreamProxy: false,
+      autoUpdate: false,
+      acpCustomCommands: true,
+      acpAgents: [edited],
+      accounts: [{ name: 'demo-a@example.com', type: 'apikey', apiKey: 'sk-demo-1' }],
+    }),
+  });
+  const { port } = server;
+  try {
+    const refusedAdd = await call(port, '/teamclaude/acp/prepare', { body: { command: ['agent', '--api-key', VALUE] } });
+    assert.equal(refusedAdd.status, 400);
+    assert.match(refusedAdd.json.error, /looks like a password, key or token/);
+    assert.ok(!refusedAdd.text.includes(VALUE));
+
+    const started = await call(port, '/teamclaude/acp/run', { body: { id: edited.id } });
+    assert.equal(started.status, 200, started.text);
+    let result;
+    for (;;) {
+      const state = await call(port, '/teamclaude/acp/status', { body: { run: started.json.run } });
+      assert.equal(state.status, 200);
+      if (state.json.state === 'done') { result = state; break; }
+    }
+    assert.equal(result.json.result.ok, true, result.text);
+    assert.match(result.json.result.stderr, /arguments --api-key \[hidden\] --acp/, 'the agent really was given the argument');
+
+    const listed = await call(port, '/teamclaude/providers');
+    assert.deepEqual(listed.json.agents[0].command.slice(-3), ['--api-key', '[hidden]', '--acp']);
+
+    // The log is the one page a client key may read.
+    const events = await call(port, '/teamclaude/logs', { headers: { 'x-api-key': CLIENT_KEY, ...REMOTE } });
+    assert.equal(events.status, 200, events.text);
+    assert.match(events.text, /Coding agent \\?"Edited agent\\?" started \(check\): .* --api-key \[hidden\] --acp/);
+    for (const text of [events.text, listed.text, result.text, started.text, server.output()]) {
+      assert.ok(!text.includes(VALUE), 'the argument value is nowhere a reader can see it');
+    }
+  } finally {
+    await server.stop();
+  }
+});
