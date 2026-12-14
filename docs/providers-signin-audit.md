@@ -112,7 +112,8 @@ points their tiles at it.
 
 ### Kind C: a registered ACP agent
 
-Config gains `acpAgents`: a list of `{ id, name, command, env }`. `command`
+Config gains `acpAgents`: a list of `{ id, name, command, env, catalogId,
+addedAt }`. `command`
 is an argument list, never a shell string. Nothing in the list is started on
 its own. An agent runs only when the owner presses Check or Sign in, and it
 is stopped when the answer arrives.
@@ -152,6 +153,52 @@ terminal instead.
 
 TeamClaude offers no file or terminal access to the agent, and answers any
 request the agent sends it with "method not found".
+
+### Typed commands are off until the owner turns them on at the machine
+
+This was decided while building, after the first design above. The proxy's
+own clients are coding agents, and they reach it on the loopback address. So
+"the request came from this machine, from the dashboard's own origin, and
+somebody confirmed" does not prove that the owner confirmed. A program that
+is already running on the machine could send the same two requests and
+register any command.
+
+The rule that follows:
+
+- An agent from the built-in list runs a fixed command with fixed settings.
+  It can be added and started from the dashboard on this machine. Settings or
+  a command sent along with a built-in id are dropped.
+- A command the owner typed, or a built-in command with other settings, needs
+  the config key `acpCustomCommands: true`. Only `teamclaude acp custom on`
+  (or editing the file) sets it. No web request does. Adding, saving and
+  starting each check it again against the file on disk, so turning it off
+  stops typed agents that are already registered.
+- `teamclaude acp add -- <program>` goes through the same check.
+
+What stays true with the key off: a local program could still register a
+built-in agent and start its check. That runs a vendor's published program
+with fixed arguments and sends it no prompt. For the `npx` entries it also
+downloads that package, at the version fixed in the list.
+
+### Reading the settings on each request
+
+The proxy keeps no copy of `acpAgents` in memory. Each request reads the two
+keys from the config file (`readAcpSettings`), so a change made from the
+terminal takes effect at once and without a reload. `loadConfig` is not used
+for this because it can end the process on a bad file.
+
+### Account names for pasted keys
+
+A pasted key with no name gets the vendor's id as its name (`deepseek`), then
+a numbered one (`deepseek-2`). A name the owner chose is refused when any account in the
+pool already has it, whatever its provider, because the dashboard and the
+`TC_ACCT` pin refer to accounts by name.
+
+### Terminal commands
+
+`teamclaude providers [text]` prints the list. `teamclaude acp
+list|add|check|remove|custom` manages the agents. Both read and write the
+config file directly and need no running proxy.
 
 ### What "installed" means
 

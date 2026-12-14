@@ -22,13 +22,25 @@ Branch `providers-signin`. Updated as the work moves. The audit is in
 
 - [x] Read the repo rules and the code the change touches
 - [x] Audit written
-- [ ] Provider catalog
-- [ ] Key-based backend sign-in
-- [ ] ACP agent registry, client, check and sign-in
-- [ ] Control routes and CLI
-- [ ] Tests with fake servers and a fake ACP agent
-- [ ] `docs/providers.md`, configuration and example config
-- [ ] All four checks
-- [ ] Dashboard popup (waits for the dashboard overhaul to merge)
+- [x] Provider catalog (`src/provider-catalog.js`)
+- [x] Key-based backend sign-in (`src/provider-signin.js`)
+- [x] ACP agent registry, client, check and sign-in (`src/acp-command.js`,
+      `src/acp-client.js`, `src/acp-agents.js`)
+- [x] Control routes (`src/server.js`) and CLI (`src/providers-cli.js`,
+      `src/index.js`)
+- [x] Tests with fake servers and a fake ACP agent (7 test files, 111 tests)
+- [x] `docs/providers.md`, configuration and example config
+- [x] All four checks (results below)
+- [ ] Dashboard popup. Waits for the dashboard overhaul (PR #89) to merge.
+      No dashboard file is touched until then
+- [ ] README and `docs/accounts.md` mention. Those files are in the overhaul
+      too, so this waits with the popup
 - [ ] Review rounds
 - [ ] Pull request
+
+## Real runs
+
+On the development machine, with a throwaway config, `teamclaude acp check`
+was run against the installed Grok CLI (`grok agent stdio`) and Cursor's
+`agent acp`. Both answered and reported being signed in. No prompt was sent.
+Nothing else was run against a real vendor or a real program.

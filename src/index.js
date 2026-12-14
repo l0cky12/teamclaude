@@ -32,6 +32,9 @@ import { loginGrok, startGrokLogin } from './grok-auth.js';
 import { isRemoteSession, openBrowser, PANEL_LOGIN_TIMEOUT_MS } from './login-flow.js';
 import { signInEvent, thresholdEvent } from './event-log.js';
 import { WebSignIns } from './web-login.js';
+import { ProviderSignIns } from './provider-signin.js';
+import { AcpAgents, readAcpSettings } from './acp-agents.js';
+import { runProvidersCommand, runAcpCommand } from './providers-cli.js';
 import { createAccountRemover, serialQueue } from './account-removal.js';
 import { providerOf, DEFAULT_PROVIDER, canServeProvider } from './provider.js';
 import { syncAccountsFromDisk } from './sync-accounts.js';
@@ -374,6 +377,12 @@ switch (command) {
   case 'callback':
     await callbackCommand();
     process.exit(0);
+    break;
+  case 'providers':
+    process.exit(runProvidersCommand(args.slice(1), { out: (line) => console.log(line), err: (line) => console.error(line) }));
+    break;
+  case 'acp':
+    process.exit(await acpCommand());
     break;
   case 'version':
   case '--version':
@@ -1163,6 +1172,30 @@ async function serverCommand() {
       () => signInProvider(provider, { signal, onPrompt, via: 'dashboard' })),
   });
 
+  // The sign-in popup's other two kinds (provider-signin.js): a pasted API
+  // key saved as a backend account, and the coding agents registered here.
+  // Both are logged to the console and to the dashboard's Logs page; neither
+  // line carries a key.
+  const logProviderEvent = (/** @type {{ type: string, message: string }} */ event) => {
+    console.log(`[TeamClaude] ${event.message}`);
+    accountManager.events.add({ kind: 'control', type: event.type, message: event.message });
+  };
+  const acpAgents = new AcpAgents({
+    config: () => readAcpSettings(getConfigPath()),
+    update: atomicConfigUpdate,
+    version: currentVersion() || '0',
+    log: logProviderEvent,
+  });
+  hooks.acpAgents = acpAgents;
+  hooks.providerSignIns = new ProviderSignIns({
+    // Into the config, the file and the running pool at once, under the
+    // per-kind cap, so the new backend serves without a restart.
+    admit: admitNewAccount,
+    acp: acpAgents,
+    selfPort: () => config.proxy?.port ?? null,
+    log: logProviderEvent,
+  });
+
   // The dashboard's Account sync card (/teamclaude/account-sync): the
   // callback.net sign-in `teamclaude callback login` runs, from a browser,
   // and the switch to a store one of your own instances keeps instead
@@ -1476,6 +1509,8 @@ async function serverCommand() {
     credentialSync.stop();
     syncCluster.stop();
     eventLoopMonitor.stop();
+    // A coding agent started for a check is a child of this process; none may outlive it.
+    await acpAgents.stopAll();
     if (quotaSaveInterval) clearInterval(quotaSaveInterval);
     if (quotaSeriesInterval) clearInterval(quotaSeriesInterval);
     await persistQuotaState();
@@ -3948,6 +3983,43 @@ async function routingCommand() {
 
 // ── help ────────────────────────────────────────────────────
 
+/**
+ * `teamclaude acp ...` (providers-cli.js): the registered coding agents, from
+ * a terminal. A running server reads the agent keys from the file on each
+ * request, so nothing here needs to tell it to reload.
+ * @returns {Promise<number>} the exit code
+ */
+async function acpCommand() {
+  const settings = () => readAcpSettings(getConfigPath());
+  const agents = new AcpAgents({
+    config: settings,
+    update: atomicConfigUpdate,
+    version: currentVersion() || '0',
+    // The same line the server logs, so a registration made here is on record too.
+    log: (event) => console.error(`[TeamClaude] ${event.message}`),
+  });
+  const stop = () => { agents.stopAll().finally(() => process.exit(130)); };
+  process.once('SIGINT', stop);
+  try {
+    return await runAcpCommand(args.slice(1), {
+      agents,
+      config: settings,
+      update: atomicConfigUpdate,
+      interactive: !!process.stdin.isTTY,
+      io: {
+        out: (line) => console.log(line),
+        err: (line) => console.error(line),
+        ask: (question) => new Promise((resolve) => {
+          const rl = createInterface({ input: process.stdin, output: process.stderr });
+          rl.question(question, (answer) => { rl.close(); resolve(answer); });
+        }),
+      },
+    });
+  } finally {
+    process.removeListener('SIGINT', stop);
+  }
+}
+
 function showHelp() {
   console.log(`TeamClaude - Multi-account Claude proxy
 
@@ -3995,6 +4067,11 @@ Commands:
   attach              Open the live dashboard against a running server; s
                       switches account, R reloads config, q leaves it running
   dashboard           Open the web dashboard of a running server in the browser
+  providers [text]    List every provider and coding agent that can be signed in
+                      or registered, and how; text narrows the list
+  acp <sub>           Coding agents that speak ACP: list | add <provider> |
+                      add -- <program> [args] | check <name> | remove <name> |
+                      custom on|off (commands you type are refused until on)
   desktop [--no-open] Start the proxy in the background if it is not running,
                       then open the dashboard (what TeamClaude.exe runs on
                       Windows); --no-open only starts it

@@ -1,0 +1,223 @@
+// The rules for a command that starts an ACP agent.
+//
+// Starting a coding agent means running a program on the machine the proxy
+// runs on, as the user the proxy runs as. So a command is never a string handed
+// to a shell: it is a list of arguments, checked here, passed to the program
+// as written. The owner may still type one line into the dashboard, and this
+// module turns that line into the list without a shell: it splits on spaces
+// and plain quotes, and refuses anything a shell would have interpreted (a
+// pipe, a redirect, a variable, a glob) instead of guessing what was meant.
+// What the owner is then shown, confirms and gets is one and the same list.
+
+import { access, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { delimiter, isAbsolute, join } from 'node:path';
+
+/** The most arguments a command may have, the program included. */
+export const MAX_ACP_ARGS = 32;
+/** The longest one argument may be. */
+export const MAX_ACP_ARG_LENGTH = 1024;
+/** The most environment variables an agent may be given. */
+export const MAX_ACP_ENV = 16;
+
+/** A command or environment the owner must correct; the message is written for them. */
+export class AcpCommandError extends Error {}
+
+// C0 controls (NUL, newline and tab included), DEL and the C1 range: none of
+// them belongs in an argument, and each one can hide what a command does when
+// it is shown on a page or in a log.
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * Check a command given as a list, and return a clean copy of it.
+ * @param {unknown} command
+ * @returns {string[]}
+ */
+export function validateAcpCommand(command) {
+  if (!Array.isArray(command) || command.length === 0) {
+    throw new AcpCommandError('the command is empty: give the program to start, then its arguments');
+  }
+  if (command.length > MAX_ACP_ARGS) {
+    throw new AcpCommandError(`the command has ${command.length} parts; at most ${MAX_ACP_ARGS} are allowed`);
+  }
+  /** @type {string[]} */
+  const argv = [];
+  for (const part of command) {
+    if (typeof part !== 'string') throw new AcpCommandError('every part of the command must be text');
+    if (part.length > MAX_ACP_ARG_LENGTH) {
+      throw new AcpCommandError(`one part of the command is longer than ${MAX_ACP_ARG_LENGTH} characters`);
+    }
+    if (CONTROL_CHARS.test(part)) {
+      throw new AcpCommandError('the command contains a line break or another control character');
+    }
+    argv.push(part);
+  }
+  const program = argv[0];
+  if (!program.trim()) throw new AcpCommandError('the program name is empty');
+  if (program !== program.trim()) throw new AcpCommandError('the program name starts or ends with a space');
+  if (program.startsWith('-')) {
+    throw new AcpCommandError('the command must start with the program to run, not with an option');
+  }
+  // A bare name is looked up on PATH; a full path is used as written. A
+  // relative path ("./agent", "bin/agent") would be resolved against whatever
+  // folder the proxy happened to be started in, so it is refused.
+  if (/[\\/]/.test(program) && !isAbsolute(program)) {
+    throw new AcpCommandError(`"${program}" is a relative path: use the program's name (found on PATH) or its full path`);
+  }
+  return argv;
+}
+
+// What a shell would act on outside quotes. The parser refuses each of these
+// rather than passing it through, because the owner who typed `a | b` meant a
+// pipe, and an agent started with a literal "|" argument is not what they
+// confirmed in their head.
+const SHELL_ONLY = new Map([
+  ['|', 'a pipe (|)'], ['&', 'an ampersand (&)'], [';', 'a semicolon (;)'],
+  ['<', 'a redirect (<)'], ['>', 'a redirect (>)'], ['(', 'a bracket'], [')', 'a bracket'],
+  ['{', 'a brace'], ['}', 'a brace'], ['*', 'a wildcard (*)'], ['?', 'a wildcard (?)'],
+]);
+
+/**
+ * Turn one typed line into the list of arguments, without a shell.
+ *
+ * Words are split on spaces. Single and double quotes group a word that has
+ * spaces in it, and nothing inside quotes is special except `$` and a backtick
+ * inside double quotes, which a shell would expand. A backslash is an ordinary
+ * character (Windows paths have them), so there are no escapes.
+ * @param {unknown} line
+ * @returns {string[]}
+ */
+export function parseAcpCommandLine(line) {
+  if (typeof line !== 'string') throw new AcpCommandError('the command must be text');
+  if (CONTROL_CHARS.test(line.replace(/\t/g, ' '))) {
+    throw new AcpCommandError('the command must be one line, without line breaks');
+  }
+  const refuse = (/** @type {string} */ what) => new AcpCommandError(
+    `the command contains ${what}, which only a shell understands. Give the program and its arguments only`);
+  /** @type {string[]} */
+  const words = [];
+  let word = '';
+  let inWord = false;
+  /** @type {string|null} */
+  let quote = null;
+  for (const ch of line) {
+    if (quote) {
+      if (ch === quote) { quote = null; continue; }
+      if (quote === '"' && (ch === '$' || ch === '`')) throw refuse(ch === '$' ? 'a variable ($)' : 'a backtick');
+      word += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; inWord = true; continue; }
+    if (ch === ' ' || ch === '\t') {
+      if (inWord) { words.push(word); word = ''; inWord = false; }
+      continue;
+    }
+    if (ch === '$') throw refuse('a variable ($)');
+    if (ch === '`') throw refuse('a backtick');
+    const shellOnly = SHELL_ONLY.get(ch);
+    if (shellOnly) throw refuse(shellOnly);
+    if (!inWord && ch === '#') throw refuse('a comment (#)');
+    if (!inWord && ch === '~') throw new AcpCommandError('the command contains ~, which only a shell expands. Write the full path instead');
+    word += ch;
+    inWord = true;
+  }
+  if (quote) throw new AcpCommandError(`the command has an opening ${quote} without a closing one`);
+  if (inWord) words.push(word);
+  if (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
+    throw new AcpCommandError('the command starts with a variable assignment. Put environment variables in the environment field instead');
+  }
+  return validateAcpCommand(words);
+}
+
+/**
+ * Check the extra environment an agent is started with, and return a clean copy.
+ * @param {unknown} env
+ * @returns {Record<string, string>}
+ */
+export function validateAcpEnv(env) {
+  if (env == null) return {};
+  if (typeof env !== 'object' || Array.isArray(env)) {
+    throw new AcpCommandError('the environment must be a set of NAME and value pairs');
+  }
+  const entries = Object.entries(env);
+  if (entries.length > MAX_ACP_ENV) {
+    throw new AcpCommandError(`at most ${MAX_ACP_ENV} environment variables are allowed`);
+  }
+  /** @type {Record<string, string>} */
+  const clean = {};
+  for (const [name, value] of entries) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name)) {
+      throw new AcpCommandError('an environment variable name may hold letters, digits and underscores only, and must not start with a digit');
+    }
+    if (typeof value !== 'string' || value.length > MAX_ACP_ARG_LENGTH || CONTROL_CHARS.test(value)) {
+      throw new AcpCommandError(`the value of ${name} must be one line of text, at most ${MAX_ACP_ARG_LENGTH} characters`);
+    }
+    clean[name] = value;
+  }
+  return clean;
+}
+
+/**
+ * Environment given as lines of NAME=value, as the dashboard's field sends it.
+ * @param {unknown} text
+ * @returns {Record<string, string>}
+ */
+export function parseAcpEnvLines(text) {
+  if (text == null || text === '') return {};
+  if (typeof text !== 'string') throw new AcpCommandError('the environment must be text, one NAME=value per line');
+  /** @type {Record<string, string>} */
+  const env = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const row = raw.trim();
+    if (!row) continue;
+    const eq = row.indexOf('=');
+    if (eq <= 0) throw new AcpCommandError('each environment line must look like NAME=value');
+    env[row.slice(0, eq).trim()] = row.slice(eq + 1);
+  }
+  return validateAcpEnv(env);
+}
+
+/**
+ * A command as one line a person can read and compare: an argument with a
+ * space or a quote in it is shown quoted, so two arguments never read as one.
+ * This is for display only and is never parsed or run.
+ * @param {readonly string[]} argv
+ * @returns {string}
+ */
+export function formatAcpCommand(argv) {
+  return argv.map((arg) => {
+    if (arg !== '' && !/[\s"']/.test(arg)) return arg;
+    return arg.includes('"') && !arg.includes("'") ? `'${arg}'` : `"${arg}"`;
+  }).join(' ');
+}
+
+/**
+ * Where a program would be started from: its full path when it is one, or the
+ * first match on PATH. Nothing is run to find out, only looked up, so this is
+ * safe to call for a command nobody has confirmed yet.
+ * @param {string} program
+ * @param {{ env?: Record<string, string|undefined>, platform?: string }} [opts]
+ * @returns {Promise<string|null>}
+ */
+export async function findProgram(program, { env = process.env, platform = process.platform } = {}) {
+  if (typeof program !== 'string' || !program) return null;
+  // Windows finds `agent.exe` and `agent.cmd` for `agent`; everywhere else the
+  // name is the file.
+  const suffixes = platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
+  /** @type {string[]} */
+  let folders;
+  if (isAbsolute(program)) folders = [''];
+  else if (/[\\/]/.test(program)) return null;
+  else folders = String(env.PATH || env.Path || '').split(delimiter).filter(Boolean);
+  for (const folder of folders) {
+    for (const suffix of suffixes) {
+      const candidate = (folder ? join(folder, program) : program) + suffix;
+      try {
+        if (!(await stat(candidate)).isFile()) continue;
+        if (platform !== 'win32') await access(candidate, fsConstants.X_OK);
+        return candidate;
+      } catch { /* not here; keep looking */ }
+    }
+  }
+  return null;
+}

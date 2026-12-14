@@ -1,0 +1,228 @@
+# Providers and coding agents
+
+TeamClaude knows a list of providers and coding agents. This page says what
+it can do with each one, how to add one, and which of them were really tried.
+The reasoning behind the design is in
+[providers-signin-audit.md](providers-signin-audit.md).
+
+## Three kinds
+
+A name on the list is one or more of these.
+
+| Kind | What you do | What TeamClaude does |
+|---|---|---|
+| Subscription sign-in | Sign in with Claude, Codex or Grok | Pools the account and rotates it with the others. This is the sign-in TeamClaude already had |
+| API key | Paste a key from the vendor | Saves it as an account, sends your requests to that vendor, and rotates it like any other account |
+| Coding agent | Pick it from the list, or type its command | Remembers the command. On request it starts the program for a moment to see whether it answers and whether it is signed in. It can also start the agent's own sign-in |
+
+A coding agent is a program on your machine that speaks the Agent Client
+Protocol (ACP). TeamClaude is an HTTP proxy. It does not send your requests
+through a coding agent, pool it, rotate it or read its quota. The agent keeps
+its own login. TeamClaude never sees it.
+
+An API key works only for a vendor that answers in Anthropic's Messages
+format. TeamClaude passes requests through as they are and does not translate
+between formats. That is why Groq and the Gemini API are not on the key list.
+
+## Adding an API key
+
+From the terminal you can list what is possible:
+
+```sh
+teamclaude providers          # everything
+teamclaude providers kimi     # narrowed by a word
+```
+
+The key itself is added from the dashboard's sign-in window, or with a
+request to the running proxy from the same machine:
+
+```sh
+curl -X POST http://127.0.0.1:3456/teamclaude/providers/backend \
+  -H 'content-type: application/json' \
+  -d '{"provider":"deepseek","key":"<your key>"}'
+```
+
+What happens when a key is saved:
+
+- TeamClaude checks the shape of the key (at most 512 printable characters,
+  no spaces) and saves it. It does not call the vendor to test it. The first
+  real request shows whether the key works.
+- The account gets `priority: 100`, so it is used after your subscription
+  accounts unless you change that.
+- The key is written to the config file like every other credential. It is
+  never sent back to the dashboard, and it is not written to the log.
+- `"provider":"custom"` takes an `upstream` address of your own and an `auth`
+  of `bearer` or `x-api-key`, for a vendor that is not on the list.
+- An address that points back at the proxy is refused.
+
+One limit to know about: a key for a vendor that wants an `Authorization:
+Bearer` header is stored the way a subscription token is stored. It counts
+toward the limit of 20 Claude accounts. A key for a vendor that wants an
+`x-api-key` header is counted on its own, by vendor address.
+
+## Adding a coding agent
+
+```sh
+teamclaude acp add opencode        # from the built-in list
+teamclaude acp list
+teamclaude acp check opencode      # starts it, asks, stops it
+teamclaude acp remove opencode
+```
+
+`check` starts the program, asks its name and sign-in methods, opens an empty
+session in an empty temporary folder to see whether it is signed in, and
+stops it. It sends no prompt, so it uses no quota.
+
+Some built-in commands start with `npx`. The first time one of those runs,
+`npx` downloads that package from npm. The version is fixed in the command,
+and you see the whole command before you confirm.
+
+In the dashboard, adding an agent takes two steps. The proxy first answers
+with the exact command it would save. Only after you confirm is it saved.
+Nothing is started until you press Check or Sign in.
+
+### Any other ACP agent
+
+Starting a program you typed is running code on your machine. Programs on
+your machine can reach the proxy too, so a confirmation in the dashboard is
+not enough to make this safe. It is therefore off until you turn it on from
+the machine itself:
+
+```sh
+teamclaude acp custom on
+teamclaude acp add --name "My agent" -- /usr/local/bin/my-agent --acp
+teamclaude acp custom off     # turn it off again
+```
+
+There is no web request that turns this on. With it off, agents from the
+built-in list still work, and a typed agent that is already registered will
+not start.
+
+Rules for a typed command:
+
+- It is a list of arguments and is started without a shell. Anything a shell
+  would interpret (`|`, `&`, `;`, `$`, backticks, redirects) is refused.
+- At most 32 arguments. The program is a name found on `PATH` or a full path.
+- Settings (`--env NAME=value`) are passed to the agent. Their values are
+  never shown again, in the dashboard, the log or an error. Put a secret in a
+  setting, not in an argument: the command line itself is shown and logged.
+- TeamClaude's own environment variables are not passed to the agent.
+
+### Who may do this
+
+- Adding, removing, checking or signing in an agent works only from the
+  machine the proxy runs on. A dashboard opened from another machine can see
+  the list and nothing more.
+- A client key cannot add a provider key or touch an agent.
+- Another web page cannot do either (the cross-site check refuses it).
+- Every add, removal and start is written to the proxy log with the command.
+
+### What a coding agent cannot do here
+
+- Its requests do not go through the proxy because it is registered. Point
+  the agent at the proxy yourself if its vendor is one TeamClaude pools.
+- TeamClaude does not read its quota and does not rotate it.
+- A sign-in method the agent marks as `terminal` cannot be started from the
+  dashboard. The dashboard shows the command to run in a terminal instead.
+- Windows was not tried. Node refuses to start `.cmd` files without a shell,
+  and TeamClaude never uses a shell, so an agent installed through npm (and
+  every `npx` command) is likely to fail to start there.
+
+## Status of each provider
+
+Nobody has an account with every vendor, so this table says what was really
+run. The letters:
+
+- **a**: run for real on the development machine, with a real account.
+- **b**: the code path is tested against a fake server or a fake agent in the
+  test suite. The real vendor or the real program was never contacted.
+- **c**: needs something only you can do (an account, a key, an install).
+- **d**: not possible, with the reason.
+
+"Fake vendor" below means `test/providers-routes.test.js`, which saves a key
+through the proxy and checks that a request reaches a stand-in server with
+the right header. It proves the two key shapes (bearer and `x-api-key`). It
+does not prove any vendor's address.
+
+### Subscription sign-in (unchanged by this work)
+
+| Provider | Status | Notes |
+|---|---|---|
+| Claude | existing | The sign-in TeamClaude already had. Not changed and not re-run for this work |
+| Codex | existing | Same |
+| Grok | existing | Same |
+
+### API keys
+
+| Provider | Status | What you need |
+|---|---|---|
+| DeepSeek | b, c | A DeepSeek API key |
+| Z.ai (GLM) | b, c | A Z.ai key or coding plan |
+| Kimi Code | b, c | A Kimi Code plan key (`x-api-key`) |
+| Moonshot (Kimi API) | b, c | A Moonshot API key |
+| OpenRouter | b, c | An OpenRouter key |
+| NanoGPT | b, c | A NanoGPT key |
+| MiniMax | b, c | A MiniMax key |
+| Alibaba Coding Plan | b, c | A coding plan key |
+| Fireworks AI | b, c | A Fireworks key |
+| Novita AI | b, c | A Novita key |
+| SiliconFlow | b, c | A SiliconFlow key (`x-api-key`) |
+| Ollama (this machine) | b, c | Ollama running on the same machine. No key needed |
+| LM Studio (this machine) | b, c | LM Studio's server running on the same machine. No key needed |
+| Any other address | b, c | The address and a key |
+| Groq | d | Groq answers OpenAI's format only, and this proxy does not translate formats |
+| xAI API | d | xAI has deprecated its Anthropic-format endpoint. Sign in with Grok instead |
+| Gemini API | d | Answers OpenAI's or Google's format only. Gemini CLI can be registered as a coding agent |
+
+Every address in the built-in list was read from the vendor's documentation.
+None was called with a real key.
+
+### Coding agents
+
+| Agent | Command | Status | What you need |
+|---|---|---|---|
+| Grok | `grok agent stdio` | a (check only) | Nothing more. The check ran against the installed Grok CLI and it reported being signed in. Sign-in through ACP was not run |
+| Cursor | `cursor-agent acp` or `agent acp` | a (check only) | Nothing more. The check ran against the installed `agent` program and it reported being signed in. Sign-in through ACP was not run |
+| Claude | `npx @agentclientprotocol/claude-agent-acp` | b | Press Check. The package was never started here |
+| Codex | `npx @agentclientprotocol/codex-acp` | b | Press Check. The package was never started here |
+| OpenCode | `opencode acp` | b, c | Install OpenCode, then `opencode auth login` |
+| Antigravity | `agy acp` or `antigravity acp` | b, c | Install Antigravity and sign in. Which program name a real install uses was not confirmed, so both are tried |
+| Muse Code | `muse acp` | b, c | Install Muse Code, then `muse login` |
+| Pi | `npx pi-acp` | b, c | Install Pi, run `pi`, then type `/login` |
+| Z.ai (GLM) | `npx glm-acp-agent` | b, c | A Z.ai account |
+| Kimi Code | `npx @moonshot-ai/kimi-code acp` | b, c | A Kimi Code account |
+| MiniMax | `npx @minimax-ai/code-acp acp` | b, c | A MiniMax account |
+| Gemini CLI | `npx @google/gemini-cli --acp` | b, c | A Google account |
+| Amp | `amp-acp` | b, c | Install the Amp ACP adapter and sign in to Amp |
+| Kiro | `kiro-cli acp` | b, c | Install Kiro's CLI, then `kiro-cli login` |
+| GitHub Copilot CLI | `npx @github/copilot --acp` | b, c | A Copilot subscription |
+| Qwen Code | `npx @qwen-code/qwen-code --acp` | b, c | A Qwen account |
+| Goose | `goose acp` | b, c | Install Goose and set up its provider |
+| Cline | `npx cline --acp` | b, c | A Cline account or provider key |
+| Auggie | `npx @augmentcode/auggie --acp` | b, c | An Augment account |
+| Mistral Vibe | `vibe-acp` | b, c | Install Mistral Vibe and sign in |
+| Junie | `junie --acp=true` | b, c | Install Junie and sign in |
+| Droid | `npx droid exec --output-format acp-daemon` | b, c | A Factory account |
+| Qoder | `npx @qoder-ai/qodercli --acp` | b, c | A Qoder account |
+| Kilo Code | `npx @kilocode/cli acp` | b, c | A Kilo account |
+| Devin | `devin acp` | b, c | Install the Devin CLI and sign in |
+| Agoragentic | `npx agoragentic-mcp --acp` | b, c | An Agoragentic account. It is an agent marketplace, not a model provider |
+| Any other ACP agent | the command you type | b | `teamclaude acp custom on` on the machine first |
+
+The table shortens the `npx` commands. The real ones carry a fixed version,
+and `teamclaude providers` prints them in full.
+
+"b" for a coding agent means the fake agent in
+`test-helpers/fake-acp-agent.js`, which plays a signed-in agent, one that
+needs a login, one whose login fails, one that only offers a terminal login,
+and several that misbehave. No real program other than Grok and Cursor was
+started.
+
+### Names that needed checking
+
+- "Meta Code" is Muse Code, Meta's coding agent. Its program is `muse`.
+- "OpenPi" is most likely Pi, the coding agent at pi.dev. A project named
+  `openpi` exists too, but it is a robotics model, not a coding agent.
+- Agoragentic is an agent marketplace and task router. It has no chat
+  endpoint, so it cannot be a pooled backend. It is on the ACP registry, so
+  it can be registered as a coding agent.
