@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { AccountManager } from '../src/account-manager.js';
+import { EventLog } from '../src/event-log.js';
 import { createProxyServer, resolveAccountTarget, callerView } from '../src/server.js';
 import {
-  renderDashboardHtml, resetPlan, dashboardCsp, inlineScripts, scopedWeeklyRows, accountTokens,
+  renderDashboardHtml, resetPlan, subscriptionStatus, dashboardCsp, inlineScripts, scopedWeeklyRows, accountTokens,
   accountBadges, thresholdBadgeText,
   sessionRows, filterSessionRows, sortRows, uniqSorted,
   switchRequest, switchOutcome, accountControlRequest, accountControlOutcome, routeRows, problems, STARVED_MIN, STARVED_LIST_MAX,
@@ -3326,7 +3327,7 @@ test('Sign in to Codex starts the flow, shows the link, and a pasted address fin
   // Accepted: the page asks at once rather than waiting out the poll interval.
   assert.equal(page.requests[0].url, '/teamclaude/login/status');
   await page.answer(200, { ok: true, state: 'succeeded', provider: 'codex', account: 'me@example.com', action: 'added' });
-  assert.match(page.byId('note').textContent, /Added the Codex account as me@example\.com$/);
+  assert.match(page.byId('note').textContent, /Added the Codex account as m…@…c76xdy$/);
   assert.equal(page.byId('signIn').style.display, 'none', 'the panel closes');
   assert.equal(page.requests[0].url, '/teamclaude/status', 'and the accounts list is read again');
 });
@@ -3380,7 +3381,7 @@ test('Remove asks for a second click, then sends the card\'s provider', async ()
   assert.equal(req.url, '/teamclaude/remove');
   assert.deepEqual(JSON.parse(req.init.body), { account: 'me@example.com', provider: 'codex' });
   await page.answer(200, { ok: true, name: 'me@example.com', provider: 'codex' });
-  assert.match(page.byId('note').textContent, /Removed me@example\.com/);
+  assert.match(page.byId('note').textContent, /Removed m…@…c76xdy\./);
 });
 
 test('the Accounts page tells Claude and Codex apart by tab and by card colour', async () => {
@@ -3408,7 +3409,7 @@ test('an account signed out upstream offers Sign in again for its own provider',
   page.click('Sign in again');
   assert.deepEqual(JSON.parse(page.requests[0].init.body), { provider: 'claude' });
   await page.answer(200, { ok: true, id: 'abc', provider: 'claude', url: 'https://claude.ai/x', browserUrl: null, listening: true });
-  assert.ok(page.findLast(e => e.textContent === 'Open the sign-in page and sign in as me@example.com.'), 'the panel says which login to use');
+  assert.ok(page.findLast(e => e.textContent === 'Open the sign-in page and sign in as m…@…c76xdy.'), 'the panel says which login to use');
 });
 
 test('a client key sees neither the sign-in buttons nor Remove', async () => {
@@ -3492,7 +3493,7 @@ test('Cancel on a sign-in whose code has arrived keeps the panel and follows it 
   assert.equal(status.url, '/teamclaude/login/status');
   assert.deepEqual(JSON.parse(status.init.body), { id: 'abc' }, 'still asking about the same sign-in');
   await page.answer(200, { ok: true, state: 'succeeded', provider: 'codex', account: 'me@example.com', action: 'added' });
-  assert.match(page.byId('note').textContent, /Added the Codex account as me@example\.com$/);
+  assert.match(page.byId('note').textContent, /Added the Codex account as m…@…c76xdy$/);
 });
 
 test('Cancel the server honours closes the panel', async () => {
@@ -4510,7 +4511,7 @@ test('Account sync: Sign out is armed by a first click and sent by the second', 
     await page.answer(200, { accounts: [], peers: [], caller: OPERATOR });
     await page.answerTo('/teamclaude/peer-links', 200, { self: SELF, peers: [] });
     await page.answerTo('/teamclaude/account-sync', 200, SIGNED_IN);
-    assert.ok(shown(page, /^On, as me@example\.com\. 2 accounts in the store\.$/));
+    assert.ok(shown(page, /^On, as m…@…c76xdy\. 2 accounts in the store\.$/));
     page.click('Sign out');
     assert.equal(page.requests.length, 0);
     const realNow = Date.now;
@@ -4970,7 +4971,7 @@ test('Home alerts on a signed-out account, and its button starts the sign-in', a
   s.accounts.push({ name: 'c', email: 'c@example.com', provider: 'anthropic', type: 'oauth', status: 'error', unavailable: 'error' });
   await page.answer(200, s);
   assert.equal(page.byId('hmAlert').style.display, '');
-  assert.equal(page.byId('hmAlertTitle').textContent, 'c@example.com is signed out.');
+  assert.equal(page.byId('hmAlertTitle').textContent, 'c…@…1fcm1ej is signed out.');
   assert.equal(page.byId('hmAlertBtn').textContent, 'Sign in again');
   assert.equal(page.byId('problems').style.display, 'none', 'Home carries its own alert, not the page-wide banner');
   page.byId('hmAlertBtn').fire('click');
@@ -5317,4 +5318,85 @@ test('API budgets share one reset and never trigger a five-hour warning', async 
   await page.answer(200, { accounts: [{ name: 'work', type: 'apikey', unavailable: 'quota', quota: { tokensLimit: 10, tokensRemaining: 0, resetsAt } }] });
   assert.equal(page.byId('returnCount').textContent, '1');
   assert.ok(page.findLast(e => e.textContent === 'Tokens · 100% used'));
+});
+
+test('subscription peaks count current readings independently of readiness and plan exemptions', () => {
+  const now = Date.now();
+  const login = { provider: 'anthropic', type: 'oauth', plan: 'Max' };
+  const accounts = [
+    { ...login, quota: { unified5h: 0, unified7d: 0.4 } },
+    { ...login, unavailable: 'quota', quota: { unified5h: 0.2, unified7d: 1 } },
+    { ...login, cordoned: true, quota: { unified5h: 1, unified5hReset: now, weeklyWindowStated: false } },
+    { ...login, disabled: true, quota: { unified5h: 1 } },
+    { ...login, type: 'apikey' }, { ...login, backend: 'demo.invalid' },
+    { ...login, provider: 'codex', quota: { resetCredits: { available: 2, seenAt: now } } },
+    { ...login, provider: 'codex', quota: { resetCredits: { available: 1, seenAt: now, expiresAt: now } } },
+  ];
+  assert.deepEqual(subscriptionStatus(accounts, 'anthropic', now), {
+    total: 4, enabled: 3, ready: 1, plans: ['Max'], credits: null,
+    windows: [
+      { label: '5-hour', read: 2, expected: 3, peak: 0.2 },
+      { label: '7-day', read: 2, expected: 2, peak: 1 },
+    ],
+  });
+  const codex = subscriptionStatus(accounts, 'codex', now);
+  assert.deepEqual(codex.credits, { accounts: 2, left: 2 });
+  assert.equal(codex.windows[0].peak, null, 'unread differs from zero');
+});
+
+test('T3 Code reads only the status already available to this caller', async () => {
+  const page = bootPage({ hash: '#t3' });
+  await page.answer(200, { accounts: [], sessions: { active: 3 } });
+  assert.equal(page.byId('page-t3').style.display, '');
+  assert.equal(page.byId('agentActivity').textContent, '3 active conversations · Counts only');
+  assert.equal(page.byId('agentMode').textContent, 'Mode unavailable');
+  assert.equal(page.byId('agentPacing').textContent, 'Pacing unknown');
+  assert.equal(page.requests.length, 0);
+  page.poll();
+  await page.answer(200, { accounts: [], sessions: { active: 0, items: [] }, pacing: false, dashboardSettings: { mcp: 'read' } });
+  assert.equal(page.byId('agentMode').textContent, 'Read only');
+  assert.equal(page.byId('agentPacing').textContent, 'Pacing off');
+  assert.equal(page.byId('agentActivity').textContent, '0 active conversations · Details available');
+  assert.equal(page.requests.length, 0);
+});
+
+test('masked logins remain distinct across request histories and editing a route', async () => {
+  const names = ['demo1@example.com', 'demo2@example.com'];
+  const log = new EventLog();
+  names.forEach((account, i) => log.add({ account, kind: 'usage', type: 'request', status: i ? 429 : 200,
+    message: 'account_id=private-value password=private-value ' + account, agent: 'acct_' + 'a'.repeat(24) }));
+  const events = log.since().events;
+  assert.doesNotMatch(JSON.stringify(events), /@example|private-value|acct_aaa/);
+  assert.deepEqual(requestStrip(events, names[0], 1).slots, ['ok']);
+  assert.deepEqual(requestStrip(events, names[1], 1).slots, ['failed']);
+  const page = bootPage({ hash: '#routing' });
+  const rule = { name: 'Demo', match: ['*'], accounts: names };
+  await page.answer(200, { accounts: names.map(name => ({ name, provider: 'codex', type: 'oauth' })),
+    currentAccounts: { codex: names[0] }, dashboardSettings: { rules: [rule] } });
+  page.click('Edit');
+  assert.doesNotMatch(page.byId('activeNames').title, /@example/);
+  assert.equal(page.byId('ruleAccounts').value, events.map(e => e.account).join(', '));
+  page.byId('ruleSave').fire('click');
+  const save = page.requests.find(r => r.url === '/teamclaude/dashboard-setting');
+  assert.deepEqual(JSON.parse(save.init.body), { setting: 'rule', ...rule });
+});
+
+test('Grok device sign-in checks a code locally without printing it or the approval link', async () => {
+  const page = bootPage({ autoAnswer: EMPTY_LOG_FOR_SIGN_IN, manualTimers: true });
+  await page.answer(200, { accounts: [] });
+  page.click('Sign in to Grok');
+  const url = 'https://demo.invalid/approve';
+  const userCode = 'example-code';
+  await page.answer(200, { ok: true, id: 'abc', provider: 'grok', url, userCode });
+  assert.ok(!page.built.some(e => [userCode, url].includes(e.value) || [userCode, url].includes(e.textContent)));
+  const verify = page.findLast(e => e.type === 'password' && e.listens('input'));
+  assert.ok(verify);
+  const pending = page.requests.length;
+  verify.value = 'different';
+  verify.fire('input');
+  assert.equal(page.labelled('Codes do not match yet.'), 1);
+  verify.value = userCode;
+  verify.fire('input');
+  assert.equal(page.labelled('Codes match.'), 1);
+  assert.equal(page.requests.length, pending);
 });

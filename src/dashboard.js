@@ -17,11 +17,49 @@
 import { createHash } from 'node:crypto';
 import { UNAVAILABLE_TEXT, RESET_CREDIT_MAX_AGE_MS, outsideSpendText, forecastText, fleetForecastText, showSessionRow, showWeeklyRow, creditText, probeRetryAt, clockText } from './status-renderer.js';
 import { USAGE_WINDOWS } from './client-usage.js';
-import { EVENT_LOG_CAPACITY } from './event-log.js';
+import { EVENT_LOG_CAPACITY, displayText } from './event-log.js';
 import { CREDIT_EXPIRY_WINDOW_MS } from './codex-reset-credits.js';
 import { logoDataUrl, logoMarkup } from './logo.js';
 import { ARCHIVO_WOFF2_BASE64 } from './dashboard-font.js';
 import { resolveSwitchThreshold, resolveFleetThreshold, resolveMaxUsage } from './model.js';
+
+/**
+ * Compare each window separately. A weekly limit can block a fresh session,
+ * but it does not mean the provider reported 100% five-hour usage.
+ * @param {any[]} accounts
+ * @param {string} provider
+ * @param {number} now
+ */
+export function subscriptionStatus(accounts, provider, now) {
+  const logins = accounts.filter(a => a.provider === provider && a.type === 'oauth' && !a.backend);
+  const enabled = logins.filter(a => !a.disabled);
+  const ready = enabled.filter(a => !a.cordoned && !needsSignIn(a) && a.status !== 'error' &&
+    !(parseTs(a.pausedUntil) > now) && (!a.unavailable || servingOnExtraUsage(a)));
+  /** @param {string} key @param {string} label */
+  function windowUse(key, label) {
+    const values = [];
+    let exempt = 0;
+    for (const account of enabled) {
+      const q = account.quota || {};
+      if (key === 'unified5h' ? !showSessionRow(q) : !showWeeklyRow(q) || q.planPeriod === 'monthly') {
+        exempt++;
+        continue;
+      }
+      if (parseTs(q[key + 'Reset']) <= now || !Number.isFinite(q[key])) continue;
+      values.push(q[key]);
+    }
+    return {
+      label, read: values.length, expected: enabled.length - exempt,
+      peak: values.length ? Math.min(1, Math.max(0, ...values)) : null,
+    };
+  }
+  return {
+    total: logins.length, enabled: enabled.length, ready: ready.length,
+    windows: [windowUse('unified5h', '5-hour'), windowUse('unified7d', '7-day')],
+    credits: provider === 'codex' ? codexResetsSummary(enabled, now) : null,
+    plans: uniqSorted(enabled.map(a => a.plan).filter(Boolean)),
+  };
+}
 
 /** @param {any} quota @param {string} key */
 function sharedUsage(quota, key) {
@@ -80,6 +118,7 @@ export function resetPlan(status, now, warning) {
     var meters = keys.map(function (key) {
       var budget = key === 'tokens' || key === 'requests';
       var m = quotaMeter(labels[key], sharedUsage(q, key), budget ? q.resetsAt : q[key + 'Reset']);
+      if ((key === 'unified5h' && !showSessionRow(q)) || (key === 'unified7d' && !showWeeklyRow(q))) m.note = 'No limit';
       var at = parseTs(m.resetAt);
       if (!budget && at > now) resets.push({ at: at, name: a.name, label: m.label });
       if (m.used != null && !(at <= now)) {
@@ -1285,7 +1324,7 @@ export function signInPlan(start, hostname) {
     return {
       href: s.url,
       auto: true,
-      ask: 'Check that xAI\'s page shows this code, then approve the sign-in. This finishes by itself.',
+      ask: 'Enter the code shown by xAI here. Approve the sign-in only if the codes match.',
       note: s.note || null,
       code: s.userCode || '',
     };
@@ -3062,8 +3101,9 @@ export function trafficScale(buckets) {
 export function requestStrip(events, name, n, provider) {
   /** @type {Array<'ok'|'failed'>} */
   var mine = [];
+  var label = displayText(name);
   (events || []).forEach(function (/** @type {any} */ e) {
-    if (e.kind !== 'usage' || e.account !== name) return;
+    if (e.kind !== 'usage' || (e.account !== name && e.account !== label)) return;
     if (provider && e.provider && e.provider !== provider) return;
     mine.push(typeof e.status === 'number' && e.status > 0 && e.status < 400 ? 'ok' : 'failed');
   });
@@ -4672,6 +4712,7 @@ export const WINDOW_RESET_TEXT = 'Reset · not read since';
 export const REDEEM_UNCERTAIN_TEXT = 'no answer to the reset; it may still have gone through. Refresh quota to check before trying again.';
 
 const SHARED_HELPERS = [
+  subscriptionStatus, displayText,
   scopedWeeklyRows, withSeenAt, accountTokens, modelLabel, recentModelLabels, providerLabel, thresholdBadgeText, accountBadges, sessionRows, sessionPinsText, filterSessionRows, sortRows, uniqSorted,
   switchRequest, switchOutcome, accountControlRequest, accountControlOutcome, thresholdRequest, thresholdPercentText, thresholdOutcome, routeRows, refusedUpstream, problems, usageFor,
   probeIntervalOptions, probeIntervalRequest, probeIntervalOutcome, instanceNameRequest, instanceNameOutcome, instanceAddressRequest, instanceAddressOutcome, linkSelfWithAddress, selfInstanceLabel, updateRequest, updateRowView, updateOutcome,
@@ -5668,17 +5709,17 @@ const PAGE = `<!doctype html>
   }
   /* The status strip and the quota table share one set of semantic colours. */
   :root {
-    --bg:#0c1519; --side:#101d22; --panel:#142329; --panel2:#1a2e35;
-    --line:#294047; --line2:#45616a; --track:#263b42; --text:#edf7f7;
-    --dim:#c0d1d4; --faint:#9db4b9; --accent:#58dfc9; --accent-bg:#163b39;
-    --ok:#5bd8b6; --warn:#ffc267; --bad:#ff827d; --fill:var(--accent);
-    --is1:#25b9a2; --ik-cacheRead:#25b9a2; --ip-claude:#25b9a2;
+    --bg:#10151e; --side:#131b28; --panel:#192332; --panel2:#212e40; --onSolid:#091629;
+    --line:#334156; --line2:#526681; --track:#36465a; --text:#f1f5fd;
+    --dim:#c2cee0; --faint:#a6b7ce; --accent:#9cbfff; --accent-bg:#243b60;
+    --ok:#66ddba; --warn:#ffca7b; --bad:#ff9696; --fill:var(--accent);
+    --claude:#ffad88; --codex:#6bdfc4; --backend:#c7afff;
   }
   :root[data-theme="light"] {
-    --bg:#f3f7f8; --side:#fff; --panel:#fff; --panel2:#f0f6f6; --line:#d8e4e6;
-    --line2:#afc5c9; --track:#e4eeef; --text:#112d34; --dim:#35545e; --faint:#506c76;
-    --accent:#006f65; --accent-bg:#dcf5ee; --ok:#00735a; --warn:#905000; --bad:#b6353a;
-    --fill:var(--accent); --is1:#098d7f; --ik-cacheRead:#098d7f; --ip-claude:#098d7f;
+    --bg:#f4f6fa; --side:#fff; --panel:#fff; --panel2:#f2f5fa; --line:#dce2ec; --onSolid:#fff;
+    --line2:#b3c0d3; --track:#e3e9f2; --text:#15223a; --dim:#3f5069; --faint:#53647c;
+    --accent:#214fb3; --accent-bg:#e8efff; --ok:#07694f; --warn:#925000; --bad:#b42839;
+    --claude:#a53e1d; --codex:#006957; --backend:#6940ae; --fill:var(--accent);
   }
   html { scroll-padding-top:124px; scrollbar-color:var(--line2) var(--bg); }
   body { font-variant-numeric:tabular-nums; caret-color:var(--accent); }
@@ -5705,7 +5746,7 @@ const PAGE = `<!doctype html>
   #address { color:var(--dim); overflow-wrap:anywhere }
   #attention { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:7px 10px; background:var(--accent-bg); border-radius:6px; text-decoration:none; }
   #attention.warn { color:var(--warn); background:color-mix(in srgb,var(--warn) 12%,var(--panel)) }
-  .home, :root[data-theme="light"] .home { gap:18px; --h-okbar:#139f91; --h-claude:#139f91; --h-codex:#558de3 }
+  .home, :root[data-theme="light"] .home { gap:18px; --h-okbar:var(--ok); --h-claude:var(--claude); --h-codex:var(--codex) }
   .desk { display:grid; grid-template-columns:1fr 1fr; gap:18px }
   .desk>section,.watch,.hmpanel,.acard,.card { min-width:0; background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:0 3px 7px #112d3405 }
   .desk>section,.watch { padding:19px 21px; font-size:13px }
@@ -5768,6 +5809,115 @@ const PAGE = `<!doctype html>
     .dashboardForm input { min-width:0 }
     .deskhead h2 { font-size:16px }
   }
+  /* Shared surfaces and controls. Keep the same reading order at narrow widths. */
+  #initialRead { margin:20vh auto; text-align:center; color:var(--dim) }
+  .skip { position:fixed; top:-120px; left:16px; z-index:30; color:var(--accent); padding:12px; background:var(--panel) }
+  .skip:focus { top:10px }
+  .side { gap:24px; overscroll-behavior:contain }
+  .navbtn { row-gap:2px; padding:11px; font-weight:620 }
+  .navbtn.sel .navhint { color:var(--accent) }
+  .navbtn.sel { box-shadow:inset 3px 0 var(--accent) }
+  .navbtn svg { grid-row:1 / span 2 }
+  .navhint { grid-column:2 / -1; line-height:1.4 }
+  .pulse { border-bottom:1px solid var(--line); margin-bottom:22px }
+  #activeNames { max-width:40ch }
+  #attention { white-space:normal; overflow-wrap:anywhere; border-left:3px solid currentColor }
+  .pulseStats a,.plans a,.desk a,.agentGrid a { color:var(--accent); text-underline-offset:3px; font-weight:600 }
+  .home .hmstatus h1,.top h1 { font-size:clamp(24px,2.3vw,32px); letter-spacing:-.035em; line-height:1.15 }
+  .ptabs { width:fit-content; max-width:100%; border:1px solid var(--line); background:var(--panel); padding:4px; border-radius:10px; flex-wrap:wrap; overflow:visible }
+  .ptab { border-radius:7px; padding:7px 14px }
+  .ptab.sel,.insbar .chip.sel { color:var(--accent); background:var(--accent-bg); box-shadow:none }
+  .btn,.tab,.chip { font-size:13px; min-height:34px; font-weight:550 }
+  .btn { background:var(--panel); border-color:var(--line2); border-radius:7px }
+  .btn.primary,.btn.primary:hover,.count.bad,#menuDot { color:var(--onSolid) }
+  .card,.q-sec,.ovcard,.lgcard,.inshead,.acard,.watch,.desk>section,.hmpanel,.plans {
+    border-radius:14px; box-shadow:0 2px 3px #0b1a3806,0 8px 24px #0b1a3803;
+  }
+  .card,.controlList { padding:18px 20px; margin-bottom:16px }
+  .setting { gap:12px; overflow-wrap:anywhere }
+  .tag,.hint,.card .hint,.inshead .n { font-size:13px; line-height:1.5; opacity:1 }
+  .card .ckh b,.content>div>section>h2,.controlList h2,.agentGrid h3,#agentTitle {
+    font-size:18px; line-height:1.35; color:var(--text); text-transform:none; font-weight:650; letter-spacing:-.015em;
+  }
+  .guide { color:var(--dim); max-width:72ch; margin:0 0 16px }
+  .plans,.q-sec { min-width:0; background:var(--panel); border:1px solid var(--line); padding:18px 20px }
+  .plans .deskhead { margin:0 0 10px }
+  .plans a { font-size:13px }
+  .planGrid,.agentGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px }
+  .plan { --series:var(--claude); min-width:0; overflow-wrap:anywhere }
+  #plan-codex { --series:var(--codex); border-inline-start:1px solid var(--line); padding-left:22px }
+  .planHead { display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px }
+  .planHead h2 { font-size:20px; margin:0; letter-spacing:-.02em; font-weight:680; text-transform:none; color:var(--series) }
+  .planHead span,.planLine small,.planNote { font-size:13px; color:var(--dim) }
+  .planLine { display:grid; align-items:center; grid-template-columns:48px minmax(0,1fr) 68px 74px; gap:8px; min-height:29px; font-size:14px }
+  .planLine b,.planLine small { text-align:right }
+  .planLine .trackUsed i:not(.spent,.hot) { background:var(--series) }
+  .home .planNote { margin-top:6px; color:var(--faint) }
+  .backendReading { grid-column:2/4; display:grid; gap:10px }
+  .watchfilters { background:var(--panel2); border-radius:9px; padding:3px }
+  .watchfilters button[aria-pressed=true] { background:var(--panel); box-shadow:0 1px 3px #0002; font-weight:600 }
+  .trackUsed i { background:var(--accent) }
+  .trackUsed i.hot { background:var(--warn) }
+  .dayLine .trackUsed { height:10px }
+  .q-sec { margin-top:16px; overflow-wrap:anywhere }
+  .q-row.is-current { box-shadow:inset 3px 0 var(--accent); background:var(--accent-bg) }
+  .q-name { min-height:28px; font-weight:600 }
+  .q-pools { gap:16px; margin:12px 0; padding:14px; background:var(--panel2); border-radius:9px; border:0 }
+  .q-poolbar { margin-top:12px }
+  .acgrid { align-items:stretch; gap:16px }
+  .acard { border-top:3px solid var(--line2) }
+  .acard:focus-within { border-color:var(--accent) }
+  .filters,th { background:var(--panel2) }
+  th,td { padding-block:10px }
+  #clientsWrap .card,#dimensionsWrap .card,#routesWrap .card,.links { overflow-x:auto }
+  .dashboardForm { gap:12px; padding:8px 0; align-items:end }
+  .dashboardForm + .dashboardForm,.dashboardForm + .setting { border-top:1px solid var(--line); margin-top:12px; padding-top:16px }
+  .dashboardForm label { flex:1 1 150px; min-width:0; color:var(--dim); font-weight:550 }
+  .dashboardForm input,.dashboardForm select { min-width:0; width:100%; min-height:38px; color:var(--text); background:var(--panel2) }
+  .dashboardForm .btn { min-height:38px }
+  .agentGrid h3 { margin-bottom:12px }
+  .agentGrid p,.agentGrid dd { color:var(--dim); margin:0 0 10px }
+  .agentGrid dl { padding:4px 0; border-top:1px solid var(--line); margin:16px 0 0 }
+  .agentGrid dt { font:600 14px/1.6 var(--mono); margin-top:10px; overflow-wrap:anywhere }
+  #agentMode,#agentActivity { font-size:17px; color:var(--text); font-weight:600 }
+  .lgrow { padding-block:10px; border-bottom:1px solid var(--line) }
+  .lgrow .lgrest { overflow-wrap:anywhere }
+  .lgbar { background:var(--panel2) }
+  .lgscroll { max-height:max(320px,calc(100vh - 460px)) }
+  .insbar { position:static; padding-top:0 }
+  .inshead .l,.ovlabel { text-transform:none; font:600 14px/1.4 var(--sans); letter-spacing:0 }
+  .orsetup { max-width:760px; padding:24px }
+  #keybox { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:24px; max-width:min(390px,92vw) }
+  @media(max-width:1100px) {
+    .q-sec { padding:14px }
+    .pulse { position:static }
+  }
+  @media(max-width:760px) {
+    .home,.planGrid,.agentGrid { grid-template-columns:minmax(0,1fr); gap:12px }
+    .card,.controlList,.watch,.desk>section,.plans,.q-sec,.orsetup { padding:14px }
+    .planLine { grid-template-columns:46px minmax(0,1fr) 57px 64px; gap:5px; font-size:13px }
+    #plan-codex { border-left:0; padding:10px 0 0; border-top:1px solid var(--line) }
+    .pulse { margin-bottom:14px }
+    #activeNames { white-space:normal; overflow-wrap:anywhere }
+    .pulseStats { width:100%; justify-content:space-between }
+    .hmstatus { gap:6px }
+    .backendReading { grid-column:1/-1 }
+    .resetLine { flex-wrap:wrap; gap:4px 8px; padding-block:6px }
+    .resetLine span { white-space:normal; overflow-wrap:anywhere }
+    .ptab { padding:8px; gap:5px }
+    .watchfilters { gap:1px }
+    .btn,.ptab,.tab,.chip,.watchfilters button { min-height:40px }
+    .dashboardForm label { flex-basis:100% }
+    .content input:not([type=checkbox]),.content select,#keybox input { font-size:16px }
+    .q-pools { padding:10px; gap:8px }
+    .q-pf { font-size:16px }
+    .agentGrid .card { margin-bottom:0 }
+    .lgscroll { max-height:none }
+    .lgrow { padding:10px; column-gap:6px }
+  }
+  @media(prefers-reduced-motion:reduce) {
+    *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important }
+  }
 </style>
 <script>
 (function () {
@@ -5779,22 +5929,24 @@ const PAGE = `<!doctype html>
 </script>
 </head>
 <body>
+<p id="initialRead" role="status">Connecting to TeamRouter…</p>
 <div id="keybox">
   <h1>TeamRouter</h1>
   <form id="pwForm" style="display:none">
     <p class="sub">Sign in to view status.</p>
-    <input id="pwUser" placeholder="Username" autocomplete="username" spellcheck="false" autocapitalize="off">
-    <input id="pwPass" type="password" placeholder="Password" autocomplete="current-password">
+    <input id="pwUser" aria-label="Username" placeholder="Username" autocomplete="username" spellcheck="false" autocapitalize="off">
+    <input id="pwPass" aria-label="Password" type="password" placeholder="Password" autocomplete="current-password">
     <button id="pwGo" type="submit">Sign in</button>
-    <p id="pwErr" class="kerr"></p>
+    <p id="pwErr" role="alert" class="kerr"></p>
     <p class="or">Or enter the proxy key.</p>
   </form>
   <p id="pwHere" class="hint" style="display:none">Password sign-in works only at this proxy's own address: its IP address, or the Instance address set on its Settings page.</p>
   <p class="sub" id="keySub">Enter your proxy key to view status.</p>
-  <input id="key" type="password" placeholder="tc-..." autocomplete="off">
+  <input id="key" aria-label="Proxy key" type="password" placeholder="tc-..." autocomplete="off">
   <br><button id="go">Connect</button>
 </div>
 <div id="app" class="shell" style="display:none">
+  <a class="skip" href="#main">Skip to content</a>
   <aside class="side" id="side" aria-label="Pages">
     <div class="brand">${logoMarkup()}TeamRouter<button id="closeMenu" class="closemenu" type="button" aria-label="Close menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div id="instances" style="display:none">
@@ -5811,7 +5963,7 @@ const PAGE = `<!doctype html>
     <button id="menuBtn" type="button" aria-expanded="false" aria-controls="side"><span class="mic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><i id="menuDot" aria-hidden="true" style="display:none"></i></span><span class="sr">Menu, </span><span id="menuLabel">Home</span></button>
   </header>
   <div id="scrim"></div>
-  <main class="content" id="main">
+  <main class="content" id="main" tabindex="-1">
   <div class="wrap">
     <div class="pulse">
       <div class="pulseLine">
@@ -5825,9 +5977,9 @@ const PAGE = `<!doctype html>
       <p class="sub" id="summary"></p>
     </div>
     <div id="pageTabs" class="ptabs" style="display:none"></div>
-    <div id="err"></div>
+    <div id="err" role="alert"></div>
     <div id="problems" class="plist"></div>
-    <div id="note"></div>
+    <div id="note" role="status"></div>
     <div id="instanceNote" style="display:none"><span id="instanceText"></span> <button id="instanceBack" class="more" type="button">Back to this machine</button></div>
     <div id="caller" style="display:none"><span id="callerText"></span> <button id="changeKey" class="more" type="button">Change key</button></div>
 
@@ -5841,6 +5993,13 @@ const PAGE = `<!doctype html>
         <p><b id="hmAlertTitle"></b> <span id="hmAlertText"></span></p>
         <button id="hmAlertBtn" class="hmbtn" type="button"></button>
       </div>
+      <section aria-labelledby="plansTitle" class="plans">
+        <div class="deskhead"><h2 id="plansTitle">Highest use by subscription</h2><a href="#accounts">Manage sign-ins</a></div>
+        <div class="planGrid">
+          <div class="plan" id="plan-anthropic"></div>
+          <div class="plan" id="plan-codex"></div>
+        </div>
+      </section>
       <div class="desk">
         <section class="returns" aria-labelledby="returnTitle">
           <div class="deskhead"><h2 id="returnTitle">Accounts back in 72 hours</h2><b id="returnCount"></b></div>
@@ -5890,12 +6049,14 @@ const PAGE = `<!doctype html>
     </section>
 
     <section id="page-quota" style="display:none">
+      <p class="guide">Bars show what’s left. Select an account for reset times and quota details.</p>
       <div id="tabs" class="tabs"></div>
       <div id="resetAlerts" class="plist"></div>
       <div id="accounts"></div>
     </section>
 
     <section id="page-sessions" style="display:none">
+      <p class="guide">Each row is a conversation. An active session can have more than one conversation. Scroll the table for token counts.</p>
       <div id="topConsumers" class="card controlList"></div>
       <p class="sub" id="sessionsEmpty" style="display:none"></p>
       <div id="sessionsWrap" style="display:none">
@@ -6018,6 +6179,7 @@ const PAGE = `<!doctype html>
     </section>
 
     <section id="page-routing" style="display:none">
+      <h2>How requests get assigned</h2>
       <div class="card" id="modeCard"></div>
       <div id="ruleControls" class="card controlList" style="display:none">
         <div class="setting"><b id="paceCurrent"></b><button class="btn" id="paceSave">Toggle pacing</button></div>
@@ -6039,7 +6201,39 @@ const PAGE = `<!doctype html>
       </div>
     </section>
 
+    <section id="page-t3" style="display:none" aria-labelledby="agentTitle">
+      <h2 id="agentTitle">What T3 Code can read</h2>
+      <p class="guide">These readings cover the whole proxy. TeamRouter cannot identify a T3 Code thread or confirm that T3 Code is connected.</p>
+      <div class="agentGrid">
+        <section class="card">
+          <h3>Local status</h3>
+          <p id="agentActivity"></p>
+          <p id="agentPacing"></p>
+          <dl>
+            <dt>/teamclaude/status</dt><dd>Accounts, routes and conversation counts. Session details depend on your settings.</dd>
+            <dt>/teamclaude/quota</dt><dd>Saved limits and reset times by account, plus weighted totals for known plans.</dd>
+            <dt>/teamclaude/insights</dt><dd>Recorded use and estimated API costs.</dd>
+            <dt>/teamclaude/logs</dt><dd>Recent requests, warnings and switches.</dd>
+          </dl>
+          <a href="#sessions">View sessions</a>
+        </section>
+        <section class="card">
+          <h3>MCP access</h3>
+          <p id="agentMode"></p>
+          <p>With MCP enabled, an authorized agent can ask <code>/teamclaude/mcp</code> for these tools.</p>
+          <dl>
+            <dt>get_status</dt><dd>Which accounts can serve requests and why others are waiting.</dd>
+            <dt>get_quota</dt><dd>Quota readings without contacting a provider.</dd>
+            <dt>get_settings</dt><dd>Switch thresholds, routes and refresh schedules.</dd>
+          </dl>
+          <p>Client keys only allow reads over MCP. Full control lets an operator change settings and remove accounts.</p>
+          <a href="#settings">Open setup</a>
+        </section>
+      </div>
+    </section>
+
     <section id="page-settings" style="display:none">
+      <div class="deskhead"><h2>Warnings and agent access</h2><button class="btn" id="goLinks" type="button" hidden>Linked instances</button></div>
       <div class="card controlList">
         <div class="dashboardForm">
           <label>Warn at % used<input id="warnAt" type="number" min="1" max="100"></label>
@@ -6058,7 +6252,7 @@ const PAGE = `<!doctype html>
           <div><b>Instance name</b><span class="tag">What the Instance picker calls this machine. Empty uses the host name. Saved to the config file.</span></div>
           <span class="thr">
             <label for="nameVal">Name</label>
-            <input id="nameVal" class="name" maxlength="64" spellcheck="false" autocomplete="off">
+            <input id="nameVal" aria-label="Instance name" class="name" maxlength="64" spellcheck="false" autocomplete="off">
             <button id="nameSet" class="btn" type="button">Save</button>
           </span>
         </div>
@@ -6066,7 +6260,7 @@ const PAGE = `<!doctype html>
           <div><b>Instance address</b><span class="tag">The address the link gives other machines. Set it in a Docker container. Empty uses a guess.</span></div>
           <span class="thr">
             <label for="addrVal">Address</label>
-            <input id="addrVal" class="addr" spellcheck="false" autocomplete="off" placeholder="http://100.64.0.2:3456">
+            <input id="addrVal" aria-label="Instance address" class="addr" spellcheck="false" autocomplete="off" placeholder="http://100.64.0.2:3456">
             <button id="addrSet" class="btn" type="button">Save</button>
           </span>
         </div>
@@ -6074,7 +6268,7 @@ const PAGE = `<!doctype html>
           <div><b>Switch threshold</b><span class="tag">The share of a quota window at which rotation leaves an account. Saved to the config file.</span></div>
           <span class="thr">
             <label for="thrVal">Switch at</label>
-            <input id="thrVal" type="number" min="1" max="100" step="0.1" inputmode="decimal">
+            <input id="thrVal" aria-label="Switch at percent used" type="number" min="1" max="100" step="0.1" inputmode="decimal">
             <span>%</span>
             <button id="thrSet" class="btn" type="button">Set</button>
           </span>
@@ -6087,14 +6281,14 @@ const PAGE = `<!doctype html>
           <div><b>Quota refresh</b><span class="tag">How often the proxy re-reads every account's quota in the background. Saved to the config file.</span></div>
           <span class="thr">
             <label for="probeEvery">Refresh</label>
-            <select id="probeEvery"></select>
+            <select id="probeEvery" aria-label="Quota refresh interval"></select>
           </span>
         </div>
         <div class="setting" id="ospRow" style="display:none">
           <div><b>Outside spend</b><span class="tag">Hide an account's "outside" share when it is at or below this. 0 shows every share. Saved to the config file.</span></div>
           <span class="thr">
             <label for="ospVal">Hide at or below</label>
-            <input id="ospVal" type="number" min="0" max="100" step="0.1" inputmode="decimal">
+            <input id="ospVal" aria-label="Hide outside use at or below percent" type="number" min="0" max="100" step="0.1" inputmode="decimal">
             <span>%</span>
             <button id="ospSet" class="btn" type="button">Set</button>
           </span>
@@ -6128,7 +6322,7 @@ const PAGE = `<!doctype html>
         <div id="syncSignIn"></div>
         <p class="hint" id="syncHint"></p>
       </div>
-      <div id="links" class="card ckeys links" style="display:none">
+      <div id="links" tabindex="-1" class="card ckeys links" style="display:none">
         <div class="ckh"><b>Linked instances</b><span class="hint">TeamClaude on your other machines. Each one linked here is in the Instance picker at the top of the sidebar, where every page shows that machine.</span></div>
         <table id="linkList"></table>
         <p class="hint" id="linkEmpty" style="display:none">No machine is linked yet.</p>
@@ -6188,18 +6382,19 @@ const PAGE = `<!doctype html>
     { key: 'problems', label: 'Problems' },
     { key: 'settings', label: 'Setup' },
     { key: 'clients', label: 'Clients' },
+    { key: 't3', label: 'T3 Code' },
     { key: 'routing', label: 'Routing' },
   ];
   // A group's key is also a fragment (#activity), for the groups whose key is
   // not already an old page's; #accounts, #logs and #settings keep meaning
   // the page of that name.
   var GROUPS = [
-    { key: 'home', label: 'Overview', pages: ['overview'], icon: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z' },
-    { key: 'accounts', label: 'Accounts', pages: ['quota', 'accounts', 'sessions'], icon: 'M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z' },
-    { key: 'spend', label: 'Usage & Cost', pages: ['insights', 'openrouter'], icon: 'M4 20V10M10 20V4M16 20v-7M22 20H2' },
-    { key: 'routing', label: 'Routing', pages: ['routing'], icon: 'M4 6h16M4 12h16M4 18h10' },
-    { key: 'logs', label: 'Diagnostics', pages: ['logs', 'problems'], icon: 'M6 3h12v18H6zM9 8h6M9 12h6M9 16h4' },
-    { key: 'settings', label: 'Settings', pages: ['settings', 'clients'], icon: 'M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4' },
+    { key: 'home', label: 'Overview', hint: 'Limits and resets', pages: ['overview'], icon: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z' },
+    { key: 'accounts', label: 'Accounts', hint: 'Sign-ins and sessions', pages: ['quota', 'accounts', 'sessions'], icon: 'M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z' },
+    { key: 'spend', label: 'Usage & Cost', hint: 'Insights and OpenRouter', pages: ['insights', 'openrouter'], icon: 'M4 20V10M10 20V4M16 20v-7M22 20H2' },
+    { key: 'routing', label: 'Routing', hint: 'Pacing and model rules', pages: ['routing'], icon: 'M4 6h16M4 12h16M4 18h10' },
+    { key: 'logs', label: 'Diagnostics', hint: 'Events and problems', pages: ['logs', 'problems'], icon: 'M6 3h12v18H6zM9 8h6M9 12h6M9 16h4' },
+    { key: 'settings', label: 'Settings', hint: 'Setup, clients and T3 Code', pages: ['settings', 'clients', 't3'], icon: 'M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4' },
   ];
   var currentPage = 'overview';
   // The linked instance this page shows (peers.js), or '' for the machine it
@@ -6255,7 +6450,7 @@ ${SHARED_HELPERS}
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
-    if (text != null) e.textContent = text;
+    if (text != null) e.textContent = displayText(text);
     return e;
   }
 
@@ -6375,6 +6570,7 @@ ${SHARED_HELPERS}
   // A control the page rebuilds on every poll, registered under a name so the
   // rebuild can put focus back on it.
   function quotaControl(id, node) {
+    id = displayText(id);
     node.setAttribute('data-q', id);
     quotaControls[id] = node;
     return node;
@@ -6388,7 +6584,7 @@ ${SHARED_HELPERS}
     var st = row.refreshButton;
     var b = button(cls, st.text, function () { doRefreshQuota(row.account, row.key, b); });
     b.disabled = st.disabled;
-    if (st.title) b.title = st.title;
+    if (st.title) b.title = displayText(st.title);
     return b;
   }
 
@@ -6416,7 +6612,7 @@ ${SHARED_HELPERS}
 
   function quotaSwitchButton(row, cls) {
     var b = button(cls, 'Switch to', function () { doSwitch(row.name, row.key, b); });
-    b.title = 'Route new conversations to ' + row.name;
+    b.title = displayText('Route new conversations to ' + row.name);
     return b;
   }
 
@@ -6517,11 +6713,11 @@ ${SHARED_HELPERS}
       quotaRender();
     }));
     name.setAttribute('aria-expanded', String(open));
-    name.title = row.name;
+    name.title = displayText(row.name);
     line.appendChild(name);
     row.chips.forEach(function (c) {
       var chip = el('span', 'q-chip ' + c.cls, c.text);
-      if (c.title) chip.title = c.title;
+      if (c.title) chip.title = displayText(c.title);
       line.appendChild(chip);
     });
     who.appendChild(line);
@@ -6601,7 +6797,7 @@ ${SHARED_HELPERS}
       p.segments.slice().sort(function (x, y) { return y.left - x.left; }).forEach(function (sg) {
         var tick = el('i', sg.tone === 'warn' || sg.tone === 'bad' ? sg.tone : '');
         tick.style.height = Math.max(2, sg.left * 32) + 'px';
-        tick.title = sg.name + ': ' + pctText(sg.left) + ' left';
+        tick.title = displayText(sg.name) + ': ' + pctText(sg.left) + ' left';
         hist.appendChild(tick);
       });
       box.appendChild(hist);
@@ -6700,6 +6896,8 @@ ${SHARED_HELPERS}
         currentTab = t.key;
         if (lastStatus) render(lastStatus);
       });
+      b.setAttribute('aria-pressed', String(t.key === currentTab));
+      quotaControl('tab:' + t.key, b);
       if (t.key !== 'all') b.insertBefore(el('span', 'pdot ' + providerTone(t.key)), b.firstChild);
       b.appendChild(el('span', 'count', String(t.count)));
       tabBox.appendChild(b);
@@ -6801,7 +6999,7 @@ ${SHARED_HELPERS}
     var head = el('div', 'achead');
     head.appendChild(el('span', 'ovbadge ' + model.tone, model.provider));
     var name = el('span', 'acname', a.name);
-    name.title = a.name;
+    name.title = displayText(a.name);
     head.appendChild(name);
     card.appendChild(head);
     var sub = [model.sub, a.orgName, accountEmailLine(a)].filter(Boolean).join(' · ');
@@ -6810,7 +7008,7 @@ ${SHARED_HELPERS}
       var badges = el('div', 'badges');
       model.badges.forEach(function (b) {
         var badge = el('span', 'badge ' + b.cls, b.text);
-        if (b.title) badge.title = b.title;
+        if (b.title) badge.title = displayText(b.title);
         badges.appendChild(badge);
       });
       card.appendChild(badges);
@@ -6920,7 +7118,7 @@ ${SHARED_HELPERS}
         delete removeArmed[key];
         doRemove(a, key, ctlRemove);
       });
-      ctlRemove.title = armed ? 'Click again to sign ' + a.name + ' out of TeamClaude' : 'Sign ' + a.name + ' out of TeamClaude';
+      ctlRemove.title = displayText(armed ? 'Click again to sign ' + a.name + ' out of TeamClaude' : 'Sign ' + a.name + ' out of TeamClaude');
       act.appendChild(ctlRemove);
     }
     return act;
@@ -7063,7 +7261,7 @@ ${SHARED_HELPERS}
   function connectStatusLine(kind, text) {
     var st = document.getElementById('connectStatus');
     st.className = 'st ' + kind;
-    st.textContent = text;
+    st.textContent = displayText(text);
     st.style.display = text ? '' : 'none';
   }
 
@@ -7137,7 +7335,7 @@ ${SHARED_HELPERS}
   function ckStatus(kind, text) {
     var st = document.getElementById('ckStatus');
     st.className = 'st ' + kind;
-    st.textContent = text;
+    st.textContent = displayText(text);
     st.style.display = text ? '' : 'none';
   }
 
@@ -7188,6 +7386,7 @@ ${SHARED_HELPERS}
     box.appendChild(el('div', 'lbl', label));
     var line = el('div', 'line');
     var field = rows ? el('textarea') : el('input');
+    field.setAttribute('aria-label', label);
     field.readOnly = true;
     field.value = preview || text;
     if (rows) field.rows = rows;
@@ -7261,7 +7460,7 @@ ${SHARED_HELPERS}
           return res.json().catch(function () { return null; }).then(function (body) { return clientKeyCheckOutcome(res.status, body, name); });
         })
         .catch(function (e) { return { kind: 'error', text: 'The test could not reach the proxy: ' + e.message }; })
-        .then(function (out) { check.className = 'st ' + out.kind; check.textContent = out.text; test.disabled = false; });
+        .then(function (out) { check.className = 'st ' + out.kind; check.textContent = displayText(out.text); test.disabled = false; });
     });
     // The test asks with the new key itself, which only the instance that
     // issued it accepts; a linked one is reached with this machine's key.
@@ -7296,6 +7495,8 @@ ${SHARED_HELPERS}
 
   function val(id) { return document.getElementById(id).value.trim(); }
 
+  byId('goLinks').addEventListener('click', function () { byId('links').focus(); byId('links').scrollIntoView(); });
+
   function renderLinks(s) {
     var card = document.getElementById('links');
     var can = Array.isArray(s.peers) && callerCan(s.caller, '/teamclaude/peer-links/add');
@@ -7303,6 +7504,7 @@ ${SHARED_HELPERS}
     if (!can) return;
     // Asked only once the card is on screen: every other page has no use for it.
     if (linkSelfState === 'unasked' && currentPage === 'settings') loadLinkSelf();
+    byId('goLinks').hidden = !can;
     var unsupported = linkSelfState === 'unsupported';
     document.getElementById('linkUnsupported').style.display = unsupported ? '' : 'none';
     document.getElementById('linkForm').style.display = unsupported ? 'none' : '';
@@ -7332,7 +7534,7 @@ ${SHARED_HELPERS}
         std.appendChild(el('span', 'st ' + cell.kind, cell.text));
         if (cell.setUp && canSync && !syncSigningIn()) {
           var setUp = button('btn', 'Set up', function () { startSyncSignIn(p.name); });
-          setUp.title = 'Sign ' + p.name + ' in to callback.net from here';
+          setUp.title = 'Sign ' + displayText(p.name) + ' in to callback.net from here';
           std.appendChild(setUp);
         }
         tr.appendChild(std);
@@ -7545,7 +7747,7 @@ ${SHARED_HELPERS}
     if (!name.value && linkSelf && linkSelf.name) name.value = linkSelf.name;
     var notice = linkBackNotice(linkSelf);
     var blocked = document.getElementById('linkBackBlocked');
-    blocked.textContent = notice ? notice.text : '';
+    blocked.textContent = notice ? displayText(notice.text) : '';
     blocked.style.display = notice ? '' : 'none';
     var cb = document.getElementById('linkBack');
     var block = !!(notice && notice.block);
@@ -7564,16 +7766,16 @@ ${SHARED_HELPERS}
   // linked one when the page shows one.
   function labelLinkCard() {
     if (!peer) return;
-    document.getElementById('linkBackText').textContent = 'Link back too: list ' + peer + ' on it, so its dashboard shows ' + peer;
-    document.getElementById('linkSelfUrlLabel').textContent = peer + ', as it reaches it';
-    document.getElementById('linkSelfNameLabel').textContent = 'Name for ' + peer + ' there';
-    document.getElementById('ownKeyLabel').textContent = peer + "'s link, or its proxy key and address, for linking it from another machine's dashboard.";
+    document.getElementById('linkBackText').textContent = displayText('Link back too: list ' + peer + ' on it, so its dashboard shows ' + peer);
+    document.getElementById('linkSelfUrlLabel').textContent = displayText(peer + ', as it reaches it');
+    document.getElementById('linkSelfNameLabel').textContent = displayText('Name for ' + peer + ' there');
+    document.getElementById('ownKeyLabel').textContent = displayText(peer + "'s link, or its proxy key and address, for linking it from another machine's dashboard.");
   }
 
   function linkStatus(kind, text) {
     var st = document.getElementById('linkStatus');
     st.className = 'st ' + kind;
-    st.textContent = text;
+    st.textContent = displayText(text);
   }
 
   function postPeerLink(step, body) {
@@ -7912,14 +8114,8 @@ ${SHARED_HELPERS}
       open.target = '_blank';
       open.rel = 'noopener noreferrer';
       line.appendChild(open);
-      // The link itself, to approve from a browser on another device.
-      var link = el('input');
-      link.readOnly = true;
-      link.value = syncSignIn.url;
-      link.title = 'The approval link, to open on another device';
-      link.addEventListener('focus', function () { this.select(); });
-      line.appendChild(link);
       one.appendChild(line);
+      snippet(one, 'Sign-in link for another device', syncSignIn.url, 0, '••••••••');
       steps.appendChild(one);
       steps.appendChild(el('li', '', 'Come back here: the sign-in on ' + where + ' finishes by itself once you approve.'));
       box.appendChild(steps);
@@ -8122,6 +8318,12 @@ ${SHARED_HELPERS}
     empty.style.display = 'none';
 
     var all = sessionRows(sessions);
+    if (!all.length) {
+      wrap.style.display = 'none';
+      empty.style.display = '';
+      empty.textContent = 'No conversations yet. They appear when your tools send requests through this proxy.';
+      return;
+    }
     all.forEach(function (row, i) {
       var pins = sessions.items[i].pins || {};
       row.accounts = Object.keys(pins).map(function (family) {
@@ -8394,7 +8596,8 @@ ${SHARED_HELPERS}
     logShown = { drawn: rows.length, matched: matched.length };
     var list = document.getElementById('logs');
     list.textContent = '';
-    if (!rows.length) list.appendChild(el('div', 'lgempty', view.events.length ? 'No events match these filters.' : 'No events yet.'));
+    if (!rows.length) list.appendChild(el('div', 'lgempty', view.events.length ? 'No events match these filters.'
+      : logError ? 'Could not read events. Check the proxy connection.' : logsRead ? 'No events yet.' : 'Loading events…'));
     rows.forEach(function (e) {
       var r = logRow(e);
       var row = el('div', ['lgrow', r.tint ? 't-' + r.tint : '', r.failed ? 'lgfail' : ''].filter(Boolean).join(' '));
@@ -8402,7 +8605,7 @@ ${SHARED_HELPERS}
       row.appendChild(el('span', 'lgwhen', r.when));
       row.appendChild(el('span', r.failed ? 'lgtag bad' : 'lgtag', r.kind));
       var who = el('span', 'lgwho', r.account || r.provider || '—');
-      who.title = r.account || r.provider;
+      who.title = displayText(r.account || r.provider);
       row.appendChild(who);
       var rest = el('span', 'lgrest');
       var fields = [
@@ -8544,9 +8747,54 @@ ${SHARED_HELPERS}
   var hmIns = { data: null, at: 0, inFlight: false };
   var HOME_INSIGHTS_MS = 60 * 1000;
 
+  // Use the same status snapshot as the per-account rows below.
+  function renderSubscriptions(s, now) {
+    ['anthropic', 'codex'].forEach(function (provider) {
+      var data = subscriptionStatus(s.accounts || [], provider, now);
+      var box = byId('plan-' + provider);
+      box.textContent = '';
+      var head = el('div', 'planHead');
+      head.appendChild(el('h2', '', providerLabel(provider)));
+      head.appendChild(el('span', '', data.enabled ? data.ready + ' of ' + data.enabled + ' ready' : ''));
+      box.appendChild(head);
+      if (!data.enabled) {
+        box.appendChild(el('p', 'planNote', data.total ? 'All sign-ins disabled. Manage sign-ins.' : 'No subscription here yet. Add a sign-in.'));
+        return;
+      }
+      data.windows.forEach(function (w) {
+        var line = el('div', 'planLine');
+        line.appendChild(el('span', '', w.label));
+        var known = w.peak != null;
+        var bar = known ? track(w.peak, w.peak >= 1 ? 'spent' : w.peak >= warningPercent / 100 ? 'hot' : '') : el('div');
+        bar.setAttribute('aria-hidden', 'true');
+        line.appendChild(bar);
+        line.appendChild(el('b', '', known ? pctText(w.peak) : w.expected ? 'Unread' : 'No limit'));
+        line.appendChild(el('small', '', w.expected ? w.read + '/' + w.expected + ' read' : ''));
+        box.appendChild(line);
+      });
+      var info = data.plans.join(' · ');
+      if (provider === 'codex') {
+        var c = data.credits;
+        var resets = c ? c.left + ' reset credit' + (c.left === 1 ? '' : 's') + (c.accounts < data.enabled ? ' (partial)' : '') : 'Reset credits unknown';
+        info = [info, resets].filter(Boolean).join(' · ');
+      }
+      if (info) box.appendChild(el('p', 'planNote', info));
+    });
+  }
+
+  function renderAgentAccess(s) {
+    var mode = s.dashboardSettings && s.dashboardSettings.mcp;
+    byId('agentMode').textContent = mode === 'read' ? 'Read only' : mode === 'full' ? 'Full control' : mode === 'off' ? 'Off' : 'Mode unavailable';
+    var sessions = s.sessions || {};
+    byId('agentActivity').textContent = sessions.active == null ? 'Conversation count unavailable'
+      : sessions.active + ' active conversations' + (sessions.items ? ' · Details available' : ' · Counts only');
+    byId('agentPacing').textContent = s.pacing == null ? 'Pacing unknown' : s.pacing ? 'Pacing on' : 'Pacing off';
+  }
+
   function renderHome(s, plan) {
     var now = Date.now();
     if (!plan) plan = resetPlan(s, now, warningPercent / 100);
+    renderSubscriptions(s, now);
     renderReturns(plan);
     var groups = homeGroups(s, now);
     var buckets = s.traffic && Array.isArray(s.traffic.buckets) ? s.traffic.buckets : null;
@@ -8555,7 +8803,7 @@ ${SHARED_HELPERS}
     var span = homeSpan(buckets ? buckets.length * bucketMs : 0);
     var headline = homeHeadline(s, groups, sc.rate, now);
     byId('hmHeadline').textContent = plan.resets.length ? 'Next reset in ' + fmtUntil((plan.resets[0].at - now) / 1000)
-      : plan.near ? 'Quota overview' : headline;
+      : plan.near ? 'Quota overview' : displayText(headline);
     renderHomeMeta();
     renderHomeAlert(homeAlert(s, callerCan(s.caller, '/teamclaude/login/start')));
     renderHomeAnswers(s, groups, sc, span, now);
@@ -8584,8 +8832,8 @@ ${SHARED_HELPERS}
     var box = document.getElementById('hmAlert');
     box.style.display = alert ? '' : 'none';
     if (!alert) return;
-    document.getElementById('hmAlertTitle').textContent = alert.title;
-    document.getElementById('hmAlertText').textContent = alert.text;
+    document.getElementById('hmAlertTitle').textContent = displayText(alert.title);
+    document.getElementById('hmAlertText').textContent = displayText(alert.text);
     var btn = document.getElementById('hmAlertBtn');
     btn.textContent = alert.signIn ? alert.action : alert.href === '#accounts' ? 'Open Accounts' : alert.action;
   }
@@ -8734,7 +8982,7 @@ ${SHARED_HELPERS}
     var DAY = 86400000;
     var box = el('div');
     box.setAttribute('role', 'cell');
-    box.setAttribute('aria-label', row.name + ': ' + row.note);
+    box.setAttribute('aria-label', displayText(row.name + ': ' + row.note));
     var tied = hmRuns(row, start, start + 8 * DAY, now).filter(function (r) { return r.endReset; }).map(function (r) { return r.from + r.len; });
     var loose = row.resets.filter(function (t) { return !tied.some(function (x) { return Math.abs(x - t) < 60000; }); });
     var t8 = el('div', 'hmtrack d8');
@@ -8760,7 +9008,7 @@ ${SHARED_HELPERS}
     acct.setAttribute('role', 'rowheader');
     var line = el('div', 'hmacctline');
     var name = el('b', '', row.name);
-    name.title = row.name;
+    name.title = displayText(row.name);
     line.appendChild(name);
     line.appendChild(el('span', 'hmmnote ' + (row.pool ? '' : row.tone), row.short));
     acct.appendChild(line);
@@ -9180,7 +9428,7 @@ ${SHARED_HELPERS}
     } else {
       document.getElementById('orSetupLabel').textContent = 'Key refused';
       document.getElementById('orSetupTitle').textContent = 'The saved key does not work';
-      text.textContent = v.errors.join(' ');
+      text.textContent = displayText(v.errors.join(' '));
     }
     foot.style.display = v ? '' : 'none';
     document.getElementById('orReplace').style.display = showSetup ? 'none' : '';
@@ -9321,7 +9569,7 @@ ${SHARED_HELPERS}
         if (!json) return;
         if (!json.ok) {
           status.className = 'cardnote error';
-          status.textContent = (key ? 'The key was not saved: ' : 'The key was not removed: ') + (json.error || 'unknown error');
+          status.textContent = displayText((key ? 'The key was not saved: ' : 'The key was not removed: ') + (json.error || 'unknown error'));
           return;
         }
         status.textContent = '';
@@ -9334,7 +9582,7 @@ ${SHARED_HELPERS}
       })
       .catch(function (e) {
         status.className = 'cardnote error';
-        status.textContent = 'Cannot reach the proxy: ' + e.message;
+        status.textContent = displayText('Cannot reach the proxy: ' + e.message);
       })
       .finally(function () { btn.disabled = false; });
   }
@@ -9426,7 +9674,6 @@ ${SHARED_HELPERS}
       // screen reader; a click anywhere on the row does the same.
       var btn = el('button', 'inslegb');
       btn.type = 'button';
-      btn.setAttribute('data-key', sr.key);
       ins.focusables['legend:' + sr.key] = btn;
       var sw = el('i', 'insl');
       sw.style.background = sr.color;
@@ -9439,11 +9686,11 @@ ${SHARED_HELPERS}
       if (series.length > 1) {
         tr.className += ' tog';
         btn.setAttribute('aria-pressed', off ? 'false' : 'true');
-        btn.title = off ? 'Show ' + sr.label : 'Hide ' + sr.label;
+        btn.title = displayText(off ? 'Show ' + sr.label : 'Hide ' + sr.label);
         // The last series shown cannot be hidden.
         if (!off && shown <= 1) {
           btn.setAttribute('aria-disabled', 'true');
-          btn.title = sr.label + ' stays shown: it is the only series left';
+          btn.title = displayText(sr.label) + ' stays shown: it is the only series left';
         }
         tr.addEventListener('click', function () {
           if (!off && shown <= 1) return;
@@ -9567,7 +9814,7 @@ ${SHARED_HELPERS}
       var ln = paint(svgEl('line', { x1: m.l, x2: W - m.r, y1: y, y2: y, 'stroke-width': 1.25, 'stroke-dasharray': '6 4' }, s), null, 'var(--text)');
       ln.style.opacity = '0.55';
       var tx = svgEl('text', { x: left ? m.l + 6 : W - m.r, y: y - 5, 'text-anchor': left ? 'start' : 'end', class: 'insref' }, s);
-      tx.textContent = text;
+      tx.textContent = displayText(text);
     };
     if (total && o.ref) refLine(o.ref.value, o.ref.label, true);
     if (!total && o.trend) {
@@ -9887,7 +10134,7 @@ ${SHARED_HELPERS}
       name.appendChild(sw);
       var who = el('span');
       var b = el('b', '', r.label);
-      b.title = r.label;
+      b.title = displayText(r.label);
       who.appendChild(b);
       if (r.group) who.appendChild(el('small', '', r.group));
       name.appendChild(who);
@@ -10111,7 +10358,7 @@ ${SHARED_HELPERS}
         text = secs < 5 ? 'Up to date' : 'Updated ' + (secs < 60 ? secs + 's' : Math.round(secs / 60) + ' min') + ' ago';
       }
     }
-    node.textContent = text;
+    node.textContent = displayText(text);
     node.className = 'insstamp' + (busy ? ' busy' : '');
   }
 
@@ -10176,7 +10423,7 @@ ${SHARED_HELPERS}
       : !d ? null
       : d.since == null ? 'Nothing recorded yet. Insights fill in as requests go through the proxy, starting with the first one this version serves.'
       : null;
-    note.textContent = msg || '';
+    note.textContent = displayText(msg || '');
     note.style.display = msg ? '' : 'none';
     body.textContent = '';
     body.removeAttribute('aria-busy');
@@ -10344,7 +10591,11 @@ ${SHARED_HELPERS}
 
   function usedMeter(m) {
     var cell = el('div');
-    cell.appendChild(el('span', '', m.label + ' · ' + (m.used == null ? 'Unknown' : pctText(m.used) + ' used')));
+    if (parseTs(m.resetAt) <= Date.now()) {
+      cell.appendChild(el('span', '', m.label + ' · ' + WINDOW_RESET_TEXT));
+      return cell;
+    }
+    cell.appendChild(el('span', '', m.label + ' · ' + (m.used == null ? m.note || 'Unknown' : pctText(m.used) + ' used')));
     if (m.used != null) cell.appendChild(track(m.used, m.used >= 1 ? 'spent' : m.used >= warningPercent / 100 ? 'hot' : ''));
     var reset = resetText(m.resetAt);
     if (reset) cell.appendChild(el('small', '', reset));
@@ -10389,9 +10640,18 @@ ${SHARED_HELPERS}
       var row = el('div', 'seat');
       var who = el('div');
       who.appendChild(el('b', '', a.name));
-      who.appendChild(el('small', '', providerLabel(a.provider) + (a.type === 'apikey' ? ' · API key' : '') + (a.orgName ? ' · ' + a.orgName : '')));
+      who.appendChild(el('small', '', [groupLabel(accountGroup(a)), a.type === 'apikey' ? 'API key' : a.plan].filter(Boolean).join(' · ')));
       row.appendChild(who);
-      r.meters.slice(0, 2).forEach(function (m) { row.appendChild(usedMeter(m)); });
+      var q = a.quota || {};
+      var backend = backendQuotaRows(q.backend, Date.now());
+      if (q.backend && !r.meters.some(function (m) { return m.used != null; })) {
+        var details = el('div', 'backendReading');
+        if (!backend.rows.length || (q.backend.text && !q.backend.windows)) details.appendChild(el('span', '', backend.text || q.backend.text || 'No current reading'));
+        backend.rows.forEach(function (m) { details.appendChild(usedMeter(quotaMeter(m.label, m.utilization, m.resetAt))); });
+        row.appendChild(details);
+      } else {
+        r.meters.slice(0, 2).forEach(function (m) { row.appendChild(usedMeter(m)); });
+      }
       var state = el('div', 'state');
       state.appendChild(el('b', r.label === 'Active' ? 'ready' : r.label === 'Standby' ? '' : 'caution', r.label));
       var why = r.back ? 'Back ' + fmtClock(r.back) : a.unavailable ? accountStatusText(a) : a.pausedUntil ? 'Resumes ' + fmtClock(parseTs(a.pausedUntil)) : '';
@@ -10418,8 +10678,8 @@ ${SHARED_HELPERS}
     var names = Object.keys(s.currentAccounts || {}).map(function (provider) {
       return providerLabel(provider) + ' · ' + (s.currentAccounts[provider] || 'none');
     }).join(' / ');
-    byId('activeNames').textContent = names || s.currentAccount || '';
-    byId('activeNames').title = names + ' · Open session assignments';
+    byId('activeNames').textContent = displayText(names || s.currentAccount || '');
+    byId('activeNames').title = displayText(names + ' · Open session assignments');
     byId('liveAgents').textContent = sessions.agents != null ? sessions.agents + ' sessions' : (sessions.active || 0) + ' conversations';
     byId('liveRate').textContent = (s.requestsPerMinute == null ? '—' : s.requestsPerMinute) + ' req/min';
     byId('liveQueue').textContent = (s.accounts || []).reduce(function (n, a) { return n + (a.paced || 0); }, 0) + ' paced';
@@ -10430,7 +10690,7 @@ ${SHARED_HELPERS}
     alert.className = issues.length || warning || last ? 'warn' : '';
     alert.href = issues.length ? '#problems' : warning ? '#overview' : last ? '#logs' : '#quota';
     var recent = last ? 'Last warning · ' + logTime(last.at) + ' · ' + last.type + (last.status ? ' HTTP ' + last.status : '') + (last.account ? ' · ' + last.account : '') : '';
-    alert.textContent = [issues.length ? issues[0].text : warning, recent].filter(Boolean).join(' / ') || 'No current alerts';
+    alert.textContent = displayText([issues.length ? issues[0].text : warning, recent].filter(Boolean).join(' / ') || 'No current alerts');
     alert.title = alert.textContent;
     if (warning && warning !== notified && localStorage.getItem(notifyKey) === 'on' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       try { new Notification('TeamRouter quota', { body: warning }); } catch (e) { /* the in-page alert stays visible */ }
@@ -10450,11 +10710,22 @@ ${SHARED_HELPERS}
       .finally(function () { btn.disabled = false; });
   }
 
+  // Keep the original values in memory so editing a masked rule never
+  // saves its display labels as account names.
+  var ruleOriginals = new Map();
+  function ruleField(id, values) {
+    byId(id).value = values.map(function (value) {
+      var label = displayText(value);
+      if (label !== value) ruleOriginals.set(label, value);
+      return label;
+    }).join(', ');
+  }
+
   function renderControls(s) {
     var settings = s.dashboardSettings;
     byId('operatorControls').style.display = byId('ruleControls').style.display = settings ? '' : 'none';
     if (!settings) return;
-    byId('storagePaths').textContent = 'Config · ' + settings.configPath + '   /   State · ' + settings.statePath;
+    byId('storagePaths').textContent = displayText('Config · ' + settings.configPath + '   /   State · ' + settings.statePath);
     byId('mcpCurrent').textContent = 'Current mode · ' + settings.mcp;
     byId('paceCurrent').textContent = 'Pacing · ' + (s.pacing ? 'on' : 'off');
     var rules = byId('ruleList');
@@ -10466,13 +10737,14 @@ ${SHARED_HELPERS}
       var row = el('div', 'setting');
       row.appendChild(el('span', '', r.name + ' · ' + [].concat(r.match).join(', ') + ' → ' + ((r.accounts || []).join(', ') || 'All accounts')));
       row.appendChild(button('btn', 'Edit', function () {
-        byId('ruleName').value = r.name;
-        byId('ruleMatch').value = [].concat(r.match).join(', ');
-        byId('ruleAccounts').value = (r.accounts || []).join(', ');
+        ruleOriginals.clear();
+        ruleField('ruleName', [r.name]);
+        ruleField('ruleMatch', [].concat(r.match));
+        ruleField('ruleAccounts', r.accounts || []);
         byId('ruleName').focus();
       }));
       var remove = button('btn', 'Remove rule', function () {
-        if (confirm('Remove model rule ' + r.name + '?')) saveDashboardSetting({ setting: 'removeRule', name: r.name }, remove);
+        if (confirm('Remove model rule ' + displayText(r.name) + '?')) saveDashboardSetting({ setting: 'removeRule', name: r.name }, remove);
       });
       row.appendChild(remove);
       rules.appendChild(row);
@@ -10483,7 +10755,8 @@ ${SHARED_HELPERS}
     var box = byId('rotationList');
     box.textContent = '';
     var rows = logState.events.filter(function (e) { return e.kind === 'rotation' || e.type === 'switch'; }).slice(-30).reverse();
-    if (!rows.length) box.appendChild(el('p', 'sub', logError || 'No rotations in the loaded log.'));
+    if (!rows.length) box.appendChild(el('p', 'sub', logsRefused ? 'This key cannot read rotation history.'
+      : logError ? 'Could not read rotations. Check the proxy connection.' : logsRead ? 'No rotations in the loaded log.' : 'Loading rotations…'));
     rows.forEach(function (e) {
       var line = el('div', 'setting');
       line.appendChild(el('b', '', logTime(e.at) + ' · ' + (e.account || 'Pool')));
@@ -10526,12 +10799,15 @@ ${SHARED_HELPERS}
     if (lastStatus) saveDashboardSetting({ setting: 'pacing', value: !lastStatus.pacing }, this);
   });
   byId('ruleSave').addEventListener('click', function () {
-    function values(id) { return byId(id).value.split(',').map(function (v) { return v.trim(); }).filter(Boolean); }
-    saveDashboardSetting({ setting: 'rule', name: byId('ruleName').value, match: values('ruleMatch'), accounts: values('ruleAccounts') }, this);
+    function original(v) { return ruleOriginals.get(v) || v; }
+    function values(id) { return byId(id).value.split(',').map(function (v) { return original(v.trim()); }).filter(Boolean); }
+    saveDashboardSetting({ setting: 'rule', name: original(byId('ruleName').value), match: values('ruleMatch'), accounts: values('ruleAccounts') }, this);
   });
   byId('logDownload').addEventListener('click', function () {
     var events = filterLogEvents((logFrozen || logState).events, logFilters).map(function (e) {
-      return { at: e.at, kind: e.kind, type: e.type, provider: e.provider, account: e.account, model: e.model, status: e.status, ms: e.ms };
+      var event = { at: e.at, kind: e.kind, type: e.type, provider: e.provider, account: e.account, model: e.model, status: e.status, ms: e.ms };
+      Object.keys(event).forEach(function (k) { if (typeof event[k] === 'string') event[k] = displayText(event[k]); });
+      return event;
     });
     var url = URL.createObjectURL(new Blob([JSON.stringify(events, null, 2)], { type: 'application/json' }));
     var link = el('a');
@@ -10545,6 +10821,7 @@ ${SHARED_HELPERS}
     lastStatus = s;
     var plan = resetPlan(s, Date.now(), warningPercent / 100);
     if (hmReachable) renderPulse(s, plan);
+    renderAgentAccess(s);
     renderControls(s);
     // The poll owns the threshold field except while it is being typed into:
     // rewriting it every POLL_MS would delete the operator's half-entered
@@ -10597,10 +10874,10 @@ ${SHARED_HELPERS}
     if (hasPw) {
       document.getElementById('pwOff').style.display = s.dashboardLogin ? '' : 'none';
       document.getElementById('pwTag').textContent = s.dashboardLogin
-        ? 'On for ' + s.dashboardLogin + '. Enter a username and a new password to change it.'
+        ? 'On for ' + displayText(s.dashboardLogin) + '. Enter a username and a new password to change it.'
         : 'Sign in from another machine with a username and password instead of the proxy key. Saved to the config file as a hash.';
       var pwUser = document.getElementById('pwSetUser');
-      if (document.activeElement !== pwUser && !pwUser.value) pwUser.value = s.dashboardLogin || '';
+      if (document.activeElement !== pwUser && !pwUser.value) pwUser.value = displayText(s.dashboardLogin || '');
     }
     // A proxy too old to say its address has no row for it either.
     var hasAddr = !!inst && typeof inst.address === 'string';
@@ -10612,7 +10889,7 @@ ${SHARED_HELPERS}
       useInstanceAddress(inst.address);
     }
     var notice = callerNotice(s.caller);
-    document.getElementById('callerText').textContent = notice || '';
+    document.getElementById('callerText').textContent = displayText(notice || '');
     document.getElementById('caller').style.display = notice ? 'block' : 'none';
     var sess = s.sessions || {};
     var up = s.server && s.server.uptimeSeconds != null ? 'up ' + fmtIn(s.server.uptimeSeconds) : '';
@@ -10687,7 +10964,7 @@ ${SHARED_HELPERS}
   function note(kind, text) {
     var n = document.getElementById('note');
     n.className = kind;
-    n.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' · ' + text;
+    n.textContent = displayText(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' · ' + text);
     n.style.display = 'block';
   }
 
@@ -10765,7 +11042,7 @@ ${SHARED_HELPERS}
       doRedeemReset(account, key);
     });
     b.title = armed
-      ? 'Click again to spend one free reset on ' + account.name
+      ? 'Click again to spend one free reset on ' + displayText(account.name)
       : 'Clear the spent usage limits on this account with one of its free resets';
     return b;
   }
@@ -10984,7 +11261,7 @@ ${SHARED_HELPERS}
     signIn.status = out;
     if (signInStatusEl) {
       signInStatusEl.className = 'st' + (out.kind ? ' ' + out.kind : '');
-      signInStatusEl.textContent = out.text;
+      signInStatusEl.textContent = displayText(out.text);
     }
   }
 
@@ -11014,22 +11291,31 @@ ${SHARED_HELPERS}
       open.target = '_blank';
       open.rel = 'noopener noreferrer';
       line.appendChild(open);
-      // The link itself, to copy to a browser on another device.
-      var link = el('input');
-      link.readOnly = true;
-      link.value = plan.href;
-      link.title = 'The sign-in link, to open on another device';
-      link.addEventListener('focus', function () { this.select(); });
-      line.appendChild(link);
       one.appendChild(line);
+      snippet(one, 'Sign-in link for another device', plan.href, 0, '••••••••');
       steps.appendChild(one);
       var two = el('li', '', plan.ask);
       if (plan.code != null) {
-        // A device sign-in: the code to check on xAI's page, and no paste.
-        two.appendChild(el('div', 'line code', plan.code));
+        // Compare locally. The device code stays out of the page and clipboard.
+        var verify = el('input');
+        verify.type = 'password';
+        verify.autocomplete = 'off';
+        verify.setAttribute('aria-label', 'Code shown by xAI');
+        var verdict = el('span');
+        verdict.setAttribute('role', 'status');
+        verify.addEventListener('input', function () {
+          var entered = verify.value.trim();
+          verdict.textContent = !entered ? '' : entered === plan.code ? 'Codes match.' : 'Codes do not match yet.';
+        });
+        var check = el('div', 'line');
+        check.appendChild(verify);
+        check.appendChild(verdict);
+        two.appendChild(check);
       } else {
         var line2 = el('div', 'line');
         var paste = el('input');
+        paste.type = 'password';
+        paste.setAttribute('aria-label', 'Sign-in code or callback address');
         paste.placeholder = p === 'codex' ? 'http://localhost:1455/auth/callback?code=…' : 'Paste the code here';
         paste.autocomplete = 'off';
         paste.spellcheck = false;
@@ -11172,7 +11458,7 @@ ${SHARED_HELPERS}
         note(out.kind, out.text);
         if (json.ok) {
           document.getElementById('pwSetPass').value = '';
-          document.getElementById('pwSetUser').value = json.username || '';
+          document.getElementById('pwSetUser').value = displayText(json.username || '');
         }
         poll();
       })
@@ -11272,7 +11558,7 @@ ${SHARED_HELPERS}
   // what it last answered. Hidden while there is nothing to pick.
   function renderInstances(list, self) {
     var selfName = selfInstanceLabel(self);
-    document.getElementById('instanceBack').textContent = 'Back to ' + (self && self.name ? self.name : 'this machine');
+    document.getElementById('instanceBack').textContent = displayText('Back to ' + (self && self.name ? self.name : 'this machine'));
     var peers = Array.isArray(list) ? list : [];
     setInsightsLinked(peers.length);
     var box = document.getElementById('instances');
@@ -11297,14 +11583,15 @@ ${SHARED_HELPERS}
     }
     var noteBox = document.getElementById('instanceNote');
     noteBox.style.display = peer ? '' : 'none';
-    if (peer) document.getElementById('instanceText').textContent = 'Showing ' + peer + (peerUrl ? ' (' + peerUrl + ')' : '') + ', reached through ' + (self && self.name ? self.name : 'this machine') + '.';
+    if (peer) document.getElementById('instanceText').textContent = displayText('Showing ' + peer + (peerUrl ? ' (' + peerUrl + ')' : '') + ', reached through ' + (self && self.name ? self.name : 'this machine') + '.');
   }
 
   function statusUnavailable(message) {
     var err = byId('err');
     err.style.display = 'block';
-    err.textContent = message;
+    err.textContent = displayText(message);
     hmReachable = false;
+    byId('initialRead').style.display = 'none';
     byId('health').textContent = 'Unreachable';
     byId('health').className = 'down';
     byId('attention').textContent = lastStatus ? 'Connection lost. Showing the last known status.' : 'Waiting for the first status report.';
@@ -11345,6 +11632,7 @@ ${SHARED_HELPERS}
     peerChecked = false;
     document.getElementById('app').style.display = 'none';
     document.getElementById('keybox').style.display = 'block';
+    byId('initialRead').style.display = 'none';
     document.getElementById('key').focus();
     // Always asked of this machine: the password hands out its own key.
     fetch('/teamclaude/auth/methods')
@@ -11370,13 +11658,13 @@ ${SHARED_HELPERS}
         return res.json().catch(function () { return null; }).then(function (j) { return passwordLoginOutcome(res.status, j); });
       })
       .then(function (out) {
-        if ('error' in out) { errBox.textContent = out.error; return; }
+        if ('error' in out) { errBox.textContent = displayText(out.error); return; }
         document.getElementById('pwPass').value = '';
         localStorage.setItem(KEY, out.key);
         logsRefused = false;
         start();
       })
-      .catch(function (e) { errBox.textContent = 'Cannot reach the proxy: ' + e.message; })
+      .catch(function (e) { errBox.textContent = displayText('Cannot reach the proxy: ' + e.message); })
       .finally(function () { btn.disabled = false; });
   }
 
@@ -11408,6 +11696,7 @@ ${SHARED_HELPERS}
         document.getElementById('app').style.display = '';
         document.getElementById('err').style.display = 'none';
         hmReachable = true;
+        byId('initialRead').style.display = 'none';
         render(s);
         if (currentPage === 'logs' || (drawsRequestStrips(currentPage) && !logsRefused)) pollLogs();
         if (currentPage === 'overview') pollHomeInsights();
@@ -11502,6 +11791,7 @@ ${SHARED_HELPERS}
   // test harness that boots this script). A group's own key opens the tab last
   // open in it.
   function showPage(key) {
+    if (key === 'main') { byId('main').focus(); key = currentPage; }
     var page = pageByKey(key === 'activity' ? 'sessions' : key);
     if (!page) {
       var named = GROUPS.filter(function (g) { return g.key === key; })[0];
@@ -11563,6 +11853,7 @@ ${SHARED_HELPERS}
   document.getElementById('pwSetForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var user = document.getElementById('pwSetUser').value.trim();
+    if (lastStatus && lastStatus.dashboardLogin && user === displayText(lastStatus.dashboardLogin)) user = lastStatus.dashboardLogin;
     var pass = document.getElementById('pwSetPass').value;
     if (!user || !pass) { note('error', 'Enter a username and a password first.'); return; }
     doDashboardLogin(user, pass, document.getElementById('pwSet'));
