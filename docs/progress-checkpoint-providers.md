@@ -28,14 +28,14 @@ Branch `providers-signin`. Updated as the work moves. The audit is in
       `src/acp-client.js`, `src/acp-agents.js`)
 - [x] Control routes (`src/server.js`) and CLI (`src/providers-cli.js`,
       `src/index.js`)
-- [x] Tests with fake servers and a fake ACP agent (8 test files, 130 tests)
+- [x] Tests with fake servers and a fake ACP agent (9 test files, 139 tests)
 - [x] `docs/providers.md`, configuration and example config
 - [x] All four checks (results below)
 - [ ] Dashboard popup. Waits for the dashboard overhaul (PR #89) to merge.
       No dashboard file is touched until then
 - [ ] README and `docs/accounts.md` mention. Those files are in the overhaul
       too, so this waits with the popup
-- [ ] Review rounds. Round 1 done, see below
+- [ ] Review rounds. Rounds 1 and 2 done, see below. Round 3 is the last
 - [ ] Pull request
 
 ## Real runs
@@ -73,6 +73,33 @@ review".
 
 - `npm test`: 5481 tests, 5478 pass, 2 fail, 1 skipped. The two failures are
   the `mitm-drain` and `server-drain` tests that fail on the baseline.
+- `npm run lint`: clean.
+- `npm run typecheck`: clean.
+- `npm run typecheck:strict`: 1596 diagnostics, base 1596.
+
+### Round 2, on commit `98fa69b`
+
+The reviewer confirmed the round 1 fixes and found three more blocking
+problems. All three are fixed, each with a test. None was disputed. The
+details are in the audit under "Changes after the second review".
+
+1. A key in the environment the agent inherits could come back in what the
+   agent says. Fixed in `src/acp-client.js` (`inheritedSecrets`).
+2. `teamclaude acp check` left its agent running after `SIGTERM` or a closed
+   terminal. Fixed in `src/index.js`. `test/cli-acp-signals.test.js` runs the
+   real command and sends both signals.
+3. Sixteen built-in commands used `npx`, so a check could download packages.
+   Each now names an installed program, and the install command is shown as
+   text. Fixed in `src/provider-catalog.js`, `src/acp-command.js`
+   (`fetchesPackage`), `src/acp-agents.js` and `src/providers-cli.js`.
+
+### Checks after the round 2 fixes (Node 20.19.2, this machine)
+
+- `npm test`, run twice: 5490 tests. Second run: 5487 pass, 2 fail,
+  1 skipped. The two failures are the `mitm-drain` and `server-drain` tests
+  that fail on the baseline. The first run had one more failure, in
+  `test/server-429.test.js`, a file this branch does not change. That test
+  passed in the second run and in three runs on its own.
 - `npm run lint`: clean.
 - `npm run typecheck`: clean.
 - `npm run typecheck:strict`: 1596 diagnostics, base 1596.

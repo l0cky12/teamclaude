@@ -14,7 +14,7 @@ import { fakeAcpCommand } from '../test-helpers/fake-acp-agent.js';
 // clock is a number the test moves, and the agent is a stub, except in the one
 // test at the end that starts the real fake agent.
 
-const GEMINI = ['npx', '@google/gemini-cli@0.73.0', '--acp'];
+const GEMINI = ['gemini', '--acp'];
 const ANSWER = Object.freeze({
   ok: true, failure: null, message: '', agent: { name: 'stub', title: 'Stub Agent', version: '1.0.0' },
   protocolVersion: 1, authMethods: [], signedIn: true, authenticated: null, stderr: '',
@@ -75,10 +75,38 @@ test('preparing a catalog agent shows the exact command and saves nothing', asyn
   assert.equal(shown.expiresInSeconds, 600);
   assert.equal(shown.name, 'Gemini CLI');
   assert.deepEqual(shown.command, GEMINI);
-  assert.equal(shown.commandText, 'npx @google/gemini-cli@0.73.0 --acp');
+  assert.equal(shown.commandText, 'gemini --acp');
   assert.equal(shown.custom, false);
-  assert.equal(shown.program, '/usr/bin/npx');
+  assert.equal(shown.program, '/usr/bin/gemini');
+  assert.equal(shown.downloads, false);
   assert.deepEqual(state.disk, {}, 'nothing is saved before the confirmation');
+});
+
+test('a catalog agent whose program is missing comes with the command that installs it, to show and never to run', async () => {
+  const { agents, probes, looked } = harness({ found: () => null });
+  const shown = await agents.prepare({ catalogId: 'gemini' });
+  assert.equal(shown.program, null);
+  assert.equal(shown.install, 'npm install -g @google/gemini-cli@0.73.0');
+  const { agent } = await agents.confirm(shown.token);
+  assert.equal(agent.program, null);
+  assert.equal(agent.install, 'npm install -g @google/gemini-cli@0.73.0');
+  assert.equal(agent.downloads, false);
+  assert.equal(probes.length, 0, 'nothing was started');
+  assert.ok(looked.every((program) => program === 'gemini'), `only the agent's own program was looked for: ${looked}`);
+
+  // An agent with no npm package has no hint, and a typed command never has one.
+  assert.equal((await agents.prepare({ catalogId: 'opencode' })).install, null);
+});
+
+test('a typed command that downloads a package each time it starts is marked, so the pages can warn', async () => {
+  const { agents } = harness({ disk: { acpCustomCommands: true } });
+  const shown = await agents.prepare({ commandLine: 'npx @example/agent@1.0.0 --acp', name: 'Fetched' });
+  assert.equal(shown.custom, true);
+  assert.equal(shown.downloads, true);
+  assert.equal(shown.install, null);
+  const { agent } = await agents.confirm(shown.token);
+  assert.equal(agent.downloads, true);
+  assert.equal((await agents.prepare({ commandLine: '/opt/agents/run --acp', name: 'Installed' })).downloads, false);
 });
 
 test('confirming saves what was shown, once, and logs the command', async () => {
@@ -95,7 +123,7 @@ test('confirming saves what was shown, once, and logs the command', async () => 
   assert.equal(agent.last, null);
   assert.equal(agent.addedAt, new Date(state.now).toISOString());
   assert.deepEqual(state.disk.acpAgents, [{ id: agent.id, name: 'My Gemini', command: GEMINI, catalogId: 'gemini', addedAt: agent.addedAt }]);
-  assert.deepEqual(events, [{ type: 'acp_added', message: 'Coding agent "My Gemini" registered: npx @google/gemini-cli@0.73.0 --acp' }]);
+  assert.deepEqual(events, [{ type: 'acp_added', message: 'Coding agent "My Gemini" registered: gemini --acp' }]);
   assert.equal(probes.length, 0, 'registering an agent never starts it');
 
   await assert.rejects(agents.confirm(shown.token), refusal(400, /expired or was already used/));
@@ -326,7 +354,7 @@ test('a check starts the registered command and reports what the agent answered'
   assert.equal(probes[0].opts.authenticate, null);
   assert.equal(probes[0].opts.timeoutMs, 120_000);
   assert.equal(probes[0].opts.clientVersion, '9.9.9');
-  assert.deepEqual(events, [{ type: 'acp_started', message: 'Coding agent "Gemini CLI" started (check): npx @google/gemini-cli@0.73.0 --acp' }]);
+  assert.deepEqual(events, [{ type: 'acp_started', message: 'Coding agent "Gemini CLI" started (check): gemini --acp' }]);
 
   const running = agents.status(started.run);
   assert.equal(running.state, 'running');

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   AcpCommandError, MAX_ACP_ARGS, MAX_ACP_ARG_LENGTH, MAX_ACP_ENV,
   validateAcpCommand, parseAcpCommandLine, validateAcpEnv, parseAcpEnvLines, formatAcpCommand, findProgram,
-  findSecretArgs, secretArgValues, maskAcpCommand, refuseSecretArgs,
+  findSecretArgs, secretArgValues, maskAcpCommand, refuseSecretArgs, fetchesPackage,
 } from '../src/acp-command.js';
 import { PROVIDER_CATALOG } from '../src/provider-catalog.js';
 import { catalogCommands } from '../src/acp-agents.js';
@@ -244,4 +244,20 @@ test('no command in the built-in list is taken for one that carries a credential
     }
   }
   assert.ok(checked >= 20, `the list was read: ${checked} commands`);
+});
+
+test('a command that fetches a package before running it is told apart from an installed program', () => {
+  for (const argv of [
+    ['npx', '@example/agent@1.0.0', '--acp'],
+    ['/usr/local/bin/npx', '-y', 'agent'],
+    ['NPX.CMD', 'agent'],
+    ['bunx', 'agent'], ['pnpx', 'agent'], ['uvx', 'agent'], ['pipx', 'run', 'agent'],
+    ['npm', 'exec', '--', 'agent'], ['npm', 'x', 'agent'], ['pnpm', 'dlx', 'agent'], ['yarn', 'dlx', 'agent'],
+    ['bun', 'x', 'agent'], ['uv', '--quiet', 'tool', 'run', 'agent'], ['deno', 'run', 'npm:agent'],
+  ]) assert.equal(fetchesPackage(argv), true, argv.join(' '));
+
+  for (const argv of [
+    ['gemini', '--acp'], ['opencode', 'acp'], ['/opt/agents/run', 'exec'], ['node', '/opt/agent.js'],
+    ['npm', '--version'], ['uv', 'pip', 'list'], ['my-npx', 'agent'], [],
+  ]) assert.equal(fetchesPackage(argv), false, argv.join(' '));
 });

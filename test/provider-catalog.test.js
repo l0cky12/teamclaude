@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PROVIDER_CATALOG, CUSTOM_BACKEND_ID, catalogEntry, searchCatalog, entryKinds } from '../src/provider-catalog.js';
-import { validateAcpCommand, validateAcpEnv } from '../src/acp-command.js';
+import { validateAcpCommand, validateAcpEnv, fetchesPackage } from '../src/acp-command.js';
 import { checkBackendUpstream } from '../src/provider-signin.js';
 import { PROVIDERS } from '../src/provider.js';
 
@@ -68,14 +68,23 @@ test('every agent command passes the rules a typed command has to pass', () => {
   }
 });
 
-test('an agent started through npx names an exact version, so what runs does not change by itself', () => {
+test('no catalog command downloads anything: each names a program that is already installed', () => {
+  // Starting one from the dashboard must not be a download nobody confirmed.
   for (const entry of PROVIDER_CATALOG.filter((e) => e.acp)) {
     const acp = /** @type {NonNullable<typeof entry.acp>} */ (entry.acp);
     for (const command of [acp.command, ...(acp.alternates || [])]) {
-      if (command[0] !== 'npx') continue;
-      const pkg = command.slice(1).find((part) => !part.startsWith('-'));
-      assert.match(String(pkg), /@\d+\.\d+\.\d+$/, `${entry.id}: ${pkg} has no exact version`);
+      assert.equal(fetchesPackage(command), false, `${entry.id}: ${command.join(' ')} fetches a package`);
+      assert.ok(!/^(?:npx|bunx|pnpx|uvx|pipx|npm|pnpm|yarn|bun|uv|deno)$/.test(command[0]), `${entry.id}: ${command[0]} is a package tool, not the agent`);
+      assert.ok(!command.some((part) => /@\d+\.\d+/.test(part)), `${entry.id}: a package spec is not an argument of an installed program`);
     }
+  }
+});
+
+test('an install hint is one npm install of one package at an exact version', () => {
+  const hinted = PROVIDER_CATALOG.filter((e) => e.acp?.install);
+  assert.ok(hinted.length >= 10, 'the agents that come from npm say how to get them');
+  for (const entry of hinted) {
+    assert.match(String(entry.acp?.install), /^npm install -g (?:@[a-z0-9-]+\/)?[a-z0-9-]+@\d+\.\d+\.\d+$/, entry.id);
   }
 });
 

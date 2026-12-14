@@ -6,6 +6,7 @@
 // Start it with `fakeAcpCommand(mode)`.
 
 import { spawn } from 'node:child_process';
+import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 /** Every way the fake can behave. */
@@ -56,6 +57,15 @@ function main() {
     process.on('SIGTERM', () => {});
     // Something to keep the process alive after stdin closes.
     setInterval(() => {}, 1 << 30);
+  }
+  // A test that needs this process's id, and cannot read it from an answer
+  // because the mode gives none, listens on a port and is told here. It is
+  // sent after the handlers above are in place, so a signal that follows the
+  // report finds the process ready for it.
+  const reportPort = Number(process.env.FAKE_ACP_REPORT_PORT);
+  if (Number.isInteger(reportPort) && reportPort > 0) {
+    const socket = connect(reportPort, '127.0.0.1', () => socket.end(`${process.pid}\n`));
+    socket.on('error', () => {});
   }
   if (mode === 'noisy') {
     process.stdout.write('Fake Agent v1 starting\n');

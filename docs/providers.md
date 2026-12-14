@@ -79,9 +79,21 @@ teamclaude acp remove opencode
 session in an empty temporary folder to see whether it is signed in, and
 stops it. It sends no prompt, so it uses no quota.
 
-Some built-in commands start with `npx`. The first time one of those runs,
-`npx` downloads that package from npm. The version is fixed in the command,
-and you see the whole command before you confirm.
+TeamClaude starts a program that is already on your machine. It never
+downloads one. No built-in command uses `npx` or any other tool that fetches a
+package before running it, because pressing Check would then download code
+nobody looked at.
+
+When the program is missing, the check says so and starts nothing. For the
+agents that come from npm, `teamclaude providers`, `teamclaude acp list` and
+`teamclaude acp add` print the command that installs it, with a fixed
+version, for example:
+
+```sh
+npm install -g @google/gemini-cli@0.73.0
+```
+
+You run that command yourself. TeamClaude only shows it.
 
 In the dashboard, adding an agent takes two steps. The proxy first answers
 with the exact command it would save. Only after you confirm is it saved.
@@ -103,6 +115,12 @@ teamclaude acp custom off     # turn it off again
 There is no web request that turns this on. With it off, agents from the
 built-in list still work, and a typed agent that is already registered will
 not start.
+
+A typed command may start with `npx`, `bunx`, `uvx`, `pnpm dlx` or a similar
+tool. Such a command downloads a package each time the agent starts, and
+TeamClaude cannot check what arrives. `teamclaude acp add` prints a warning
+before it asks, and `teamclaude acp list` marks the agent. Installing the
+program once and typing its name is the safer choice.
 
 Rules for a typed command:
 
@@ -126,6 +144,13 @@ Rules for a typed command:
   still starts with it. The dashboard, `teamclaude acp list` and the log show
   `[hidden]` in its place.
 - TeamClaude's own environment variables are not passed to the agent.
+- The agent does inherit the rest of the environment the proxy runs in, as
+  any program you start does. That may include a key for something else. So
+  TeamClaude also replaces every inherited value (6 characters or longer) in
+  what the agent says. The exceptions are variables that only say where
+  things are or which language to use, such as `PATH`, `HOME`, `LANG` and
+  `TMPDIR`. The cost: an ordinary word that happens to be the value of one of
+  your variables shows as `[hidden]` too.
 
 ### Who may do this
 
@@ -144,9 +169,13 @@ Nothing, as far as TeamClaude can arrange it:
 
 - The agent runs in an empty temporary folder, which is removed afterwards.
 - When the answer is in, TeamClaude stops the agent and everything the agent
-  started. A wrapper such as `npx` can exit and leave the real agent running,
+  started. A wrapper program can exit and leave the real agent running,
   so TeamClaude stops the whole process group: first by closing the agent's
   input, then with a stop signal, then by force.
+- `teamclaude acp check` does the same when it is interrupted. Ctrl+C, a
+  closed terminal (`SIGHUP`) and a stop signal (`SIGTERM`) each stop the
+  agent before the command exits. A forced kill (`SIGKILL`) gives the command
+  no chance to do that.
 - One limit: a program that deliberately moves itself into a new session
   (`setsid`) leaves the group, and TeamClaude cannot find it afterwards.
 - Windows has no process groups, so there only the program TeamClaude started
@@ -164,8 +193,8 @@ Nothing, as far as TeamClaude can arrange it:
 - A sign-in method the agent marks as `terminal` cannot be started from the
   dashboard. The dashboard shows the command to run in a terminal instead.
 - Windows was not tried. Node refuses to start `.cmd` files without a shell,
-  and TeamClaude never uses a shell, so an agent installed through npm (and
-  every `npx` command) is likely to fail to start there.
+  and TeamClaude never uses a shell, so an agent installed through npm is
+  likely to fail to start there.
 
 ## Status of each provider
 
@@ -222,34 +251,36 @@ None was called with a real key.
 |---|---|---|---|
 | Grok | `grok agent stdio` | a (check only) | Nothing more. The check ran against the installed Grok CLI and it reported being signed in. Sign-in through ACP was not run |
 | Cursor | `cursor-agent acp` or `agent acp` | a (check only) | Nothing more. The check ran against the installed `agent` program and it reported being signed in. Sign-in through ACP was not run |
-| Claude | `npx @agentclientprotocol/claude-agent-acp` | b | Press Check. The package was never started here |
-| Codex | `npx @agentclientprotocol/codex-acp` | b | Press Check. The package was never started here |
+| Claude | `claude-agent-acp` | b, c | Install the adapter (`@agentclientprotocol/claude-agent-acp`), then press Check. It was never started here |
+| Codex | `codex-acp` | b, c | Install the adapter (`@agentclientprotocol/codex-acp`), then press Check. It was never started here |
 | OpenCode | `opencode acp` | b, c | Install OpenCode, then `opencode auth login` |
 | Antigravity | `agy acp` or `antigravity acp` | b, c | Install Antigravity and sign in. Which program name a real install uses was not confirmed, so both are tried |
 | Muse Code | `muse acp` | b, c | Install Muse Code, then `muse login` |
-| Pi | `npx pi-acp` | b, c | Install Pi, run `pi`, then type `/login` |
-| Z.ai (GLM) | `npx glm-acp-agent` | b, c | A Z.ai account |
-| Kimi Code | `npx @moonshot-ai/kimi-code acp` | b, c | A Kimi Code account |
-| MiniMax | `npx @minimax-ai/code-acp acp` | b, c | A MiniMax account |
-| Gemini CLI | `npx @google/gemini-cli --acp` | b, c | A Google account |
+| Pi | `pi-acp` | b, c | Install Pi and the adapter (`pi-acp`), run `pi`, then type `/login` |
+| Z.ai (GLM) | `glm-acp-agent` | b, c | Install `glm-acp-agent`. A Z.ai account |
+| Kimi Code | `kimi acp` | b, c | Install `@moonshot-ai/kimi-code`. A Kimi Code account |
+| MiniMax | `code-acp acp` | b, c | Install `@minimax-ai/code-acp`. A MiniMax account |
+| Gemini CLI | `gemini --acp` | b, c | Install `@google/gemini-cli`. A Google account |
 | Amp | `amp-acp` | b, c | Install the Amp ACP adapter and sign in to Amp |
 | Kiro | `kiro-cli acp` | b, c | Install Kiro's CLI, then `kiro-cli login` |
-| GitHub Copilot CLI | `npx @github/copilot --acp` | b, c | A Copilot subscription |
-| Qwen Code | `npx @qwen-code/qwen-code --acp` | b, c | A Qwen account |
+| GitHub Copilot CLI | `copilot --acp` | b, c | Install `@github/copilot`. A Copilot subscription |
+| Qwen Code | `qwen --acp --experimental-skills` | b, c | Install `@qwen-code/qwen-code`. A Qwen account |
 | Goose | `goose acp` | b, c | Install Goose and set up its provider |
-| Cline | `npx cline --acp` | b, c | A Cline account or provider key |
-| Auggie | `npx @augmentcode/auggie --acp` | b, c | An Augment account |
+| Cline | `cline --acp` | b, c | Install `cline`. A Cline account or provider key |
+| Auggie | `auggie --acp` | b, c | Install `@augmentcode/auggie`. An Augment account |
 | Mistral Vibe | `vibe-acp` | b, c | Install Mistral Vibe and sign in |
 | Junie | `junie --acp=true` | b, c | Install Junie and sign in |
-| Droid | `npx droid exec --output-format acp-daemon` | b, c | A Factory account |
-| Qoder | `npx @qoder-ai/qodercli --acp` | b, c | A Qoder account |
-| Kilo Code | `npx @kilocode/cli acp` | b, c | A Kilo account |
+| Droid | `droid exec --output-format acp-daemon` | b, c | Install `droid`. A Factory account |
+| Qoder | `qodercli --acp` | b, c | Install `@qoder-ai/qodercli`. A Qoder account |
+| Kilo Code | `kilo acp` | b, c | Install `@kilocode/cli`. A Kilo account |
 | Devin | `devin acp` | b, c | Install the Devin CLI and sign in |
-| Agoragentic | `npx agoragentic-mcp --acp` | b, c | An Agoragentic account. It is an agent marketplace, not a model provider |
+| Agoragentic | `agoragentic-mcp --acp` | b, c | Install `agoragentic-mcp`. An Agoragentic account. It is an agent marketplace, not a model provider |
 | Any other ACP agent | the command you type | b | `teamclaude acp custom on` on the machine first |
 
-The table shortens the `npx` commands. The real ones carry a fixed version,
-and `teamclaude providers` prints them in full.
+Where the table says "Install", `teamclaude providers` prints the full
+install command with its fixed version. Each program name was read from the
+package's entry on the npm registry. None of these packages was installed or
+started here.
 
 "b" for a coding agent means the fake agent in
 `test-helpers/fake-acp-agent.js`, which plays a signed-in agent, one that

@@ -96,6 +96,45 @@ export function agentEnvironment(base, extra = {}) {
 }
 
 /**
+ * Inherited variables whose values say where things are or which language to
+ * use. They are in half of all error messages and are never a credential.
+ */
+const PLAIN_ENV = new Set([
+  'PATH', 'HOME', 'USER', 'USERNAME', 'LOGNAME', 'SHELL', 'PWD', 'OLDPWD', 'LANG', 'LANGUAGE', 'TERM', 'COLORTERM',
+  'TMPDIR', 'TMP', 'TEMP', 'TZ', 'HOSTNAME', 'DISPLAY', 'EDITOR', 'VISUAL', 'PAGER', 'SHLVL', '_',
+  'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE',
+  'HOMEPATH', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA', 'OS', 'COMPUTERNAME',
+]);
+
+/**
+ * The values an agent inherits that must not come back in what it says.
+ *
+ * An agent gets the proxy's environment, and the owner's shell may hold a key
+ * for something else entirely, under any name and in any shape. So every
+ * inherited value counts, apart from the plain ones above. The cost is that an
+ * ordinary word which happens to be the value of some variable is hidden too.
+ * A web address also gives up the password inside it, since an agent may print
+ * only that part.
+ * @param {Record<string, string|undefined>} base  the environment the proxy runs in
+ * @returns {string[]}
+ */
+export function inheritedSecrets(base) {
+  /** @type {string[]} */
+  const values = [];
+  for (const [name, value] of Object.entries(agentEnvironment(base))) {
+    const upper = name.toUpperCase();
+    if (PLAIN_ENV.has(upper) || upper.startsWith('LC_') || upper.startsWith('XDG_')) continue;
+    values.push(value);
+    const password = /^[a-z][a-z0-9+.-]*:\/\/[^/@:\s]*:([^/@\s]+)@/i.exec(value)?.[1];
+    if (password) {
+      values.push(password);
+      try { values.push(decodeURIComponent(password)); } catch { /* not percent-encoded */ }
+    }
+  }
+  return values;
+}
+
+/**
  * Mask anything that looks like a credential in text an agent printed, then
  * clean and shorten it. An agent's stderr is free text from another program
  * and may quote a token back; it is shown on a page and written to a log.
@@ -192,8 +231,8 @@ export async function probeAcpAgent({
   const cancelledEarly = () => ({ ...result, failure: /** @type {const} */ ('cancelled'), message: 'cancelled before the agent was started' });
   if (signal?.aborted) return cancelledEarly();
   // An argument that looks like a credential is hidden as well: an agent may
-  // print its own command line.
-  const clean = agentTextCleaner(env, secretArgValues(command));
+  // print its own command line. So is what it inherits from the proxy.
+  const clean = agentTextCleaner(env, [...secretArgValues(command), ...inheritedSecrets(baseEnv)]);
 
   // An empty folder of its own: an agent told to open a session reads the
   // folder it is pointed at, and the proxy's working folder is none of its

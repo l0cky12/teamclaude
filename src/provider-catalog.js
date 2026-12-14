@@ -31,6 +31,11 @@
  * @property {string[]} command  the argument list that starts the agent
  * @property {string[][]} [alternates]  other spellings of the same command, tried when
  *   the first program is not on PATH (two sources name the binary differently)
+ * @property {string} [install]  a command the owner can run once to get the program.
+ *   It is only ever shown. The proxy starts programs that are already on this
+ *   machine and never one that fetches a package first (`npx` and the like),
+ *   because that would be a download nobody confirmed, with dependencies no
+ *   version in the command pins
  * @property {Record<string, string>} [env]  fixed, public environment the agent needs
  * @property {'vendor'|'third-party'} maker  who publishes the ACP side
  * @property {string} [login]  how the owner signs the agent in, in the agent's own words
@@ -58,19 +63,19 @@ const ENTRIES = [
     id: 'claude', name: 'Claude', tile: true, aliases: ['anthropic', 'claude code'],
     about: 'Claude Code subscription. Pooled and rotated by this proxy.',
     signin: 'claude', home: 'https://claude.com/claude-code',
-    acp: { command: ['npx', '@agentclientprotocol/claude-agent-acp@0.117.1'], maker: 'vendor' },
+    acp: { command: ['claude-agent-acp'], install: 'npm install -g @agentclientprotocol/claude-agent-acp@0.117.1', maker: 'vendor' },
   },
   {
     id: 'codex', name: 'Codex', tile: true, aliases: ['openai', 'chatgpt', 'gpt'],
     about: 'ChatGPT subscription for the Codex CLI. Pooled and rotated by this proxy.',
     signin: 'codex', home: 'https://developers.openai.com/codex',
-    acp: { command: ['npx', '@agentclientprotocol/codex-acp@2.14.1'], maker: 'vendor' },
+    acp: { command: ['codex-acp'], install: 'npm install -g @agentclientprotocol/codex-acp@2.14.1', maker: 'vendor' },
   },
   {
     id: 'grok', name: 'Grok', tile: true, aliases: ['xai', 'grok build'],
     about: 'Grok Build subscription. Pooled and rotated by this proxy.',
     signin: 'grok', home: 'https://x.ai',
-    acp: { command: ['grok', 'agent', 'stdio'], alternates: [['npx', '@xai-official/grok@1.0.112', 'agent', 'stdio']], maker: 'vendor' },
+    acp: { command: ['grok', 'agent', 'stdio'], install: 'npm install -g @xai-official/grok@1.0.112', maker: 'vendor' },
   },
   {
     id: 'opencode', name: 'OpenCode', tile: true, aliases: ['open code', 'sst'],
@@ -101,7 +106,7 @@ const ENTRIES = [
     about: 'The Pi coding agent from pi.dev. "OpenPi" is most likely this.',
     home: 'https://pi.dev',
     acp: {
-      command: ['npx', 'pi-acp@0.0.36'], maker: 'third-party', login: 'run pi, then type /login',
+      command: ['pi-acp'], install: 'npm install -g pi-acp@0.0.36', maker: 'third-party', login: 'run pi, then type /login',
       note: 'Pi has no ACP mode of its own. pi-acp is an adapter by another author and needs pi installed.',
     },
   },
@@ -117,14 +122,14 @@ const ENTRIES = [
     about: 'GLM models from Z.ai, by key. A third-party GLM agent also exists.',
     home: 'https://z.ai',
     backend: { upstream: 'https://api.z.ai/api/anthropic', auth: 'bearer', keyUrl: 'https://z.ai/manage-apikey/apikey-list' },
-    acp: { command: ['npx', 'glm-acp-agent@1.21.0'], maker: 'third-party' },
+    acp: { command: ['glm-acp-agent'], install: 'npm install -g glm-acp-agent@1.21.0', maker: 'third-party' },
   },
   {
     id: 'kimi-code', name: 'Kimi Code', aliases: ['kimi', 'moonshot', 'kimi for coding'],
     about: 'Kimi\'s coding subscription, by key, and the Kimi Code agent.',
     home: 'https://www.kimi.com/code',
     backend: { upstream: 'https://api.kimi.com/coding', auth: 'x-api-key', keyUrl: 'https://www.kimi.com/code/console' },
-    acp: { command: ['npx', '@moonshot-ai/kimi-code@2.10.0', 'acp'], maker: 'vendor' },
+    acp: { command: ['kimi', 'acp'], install: 'npm install -g @moonshot-ai/kimi-code@2.10.0', maker: 'vendor' },
   },
   {
     id: 'moonshot', name: 'Moonshot (Kimi API)', aliases: ['kimi', 'kimi api'],
@@ -149,7 +154,7 @@ const ENTRIES = [
     id: 'minimax', name: 'MiniMax', about: 'MiniMax model API, by key, and the MiniMax Code agent.',
     home: 'https://platform.minimax.io',
     backend: { upstream: 'https://api.minimax.io/anthropic', auth: 'bearer', keyUrl: 'https://platform.minimax.io' },
-    acp: { command: ['npx', '@minimax-ai/code-acp@0.8.8', 'acp'], maker: 'vendor' },
+    acp: { command: ['code-acp', 'acp'], install: 'npm install -g @minimax-ai/code-acp@0.8.8', maker: 'vendor' },
   },
   {
     id: 'alibaba-coding', name: 'Alibaba Coding Plan', aliases: ['qwen', 'dashscope', 'model studio', 'bailian'],
@@ -190,7 +195,7 @@ const ENTRIES = [
     id: 'gemini', name: 'Gemini CLI', aliases: ['google', 'gemini'],
     about: 'Google\'s terminal agent. The Gemini API itself cannot be a backend.',
     home: 'https://github.com/google-gemini/gemini-cli',
-    acp: { command: ['npx', '@google/gemini-cli@0.73.0', '--acp'], maker: 'vendor' },
+    acp: { command: ['gemini', '--acp'], install: 'npm install -g @google/gemini-cli@0.73.0', maker: 'vendor' },
     unsupported: 'The Gemini API answers OpenAI\'s format only, and this proxy does not translate formats. Gemini CLI works as a coding agent.',
   },
   {
@@ -212,12 +217,12 @@ const ENTRIES = [
   {
     id: 'copilot', name: 'GitHub Copilot CLI', aliases: ['github', 'copilot'], about: 'GitHub\'s terminal agent.',
     home: 'https://github.com/features/copilot/cli',
-    acp: { command: ['npx', '@github/copilot@1.0.125', '--acp'], maker: 'vendor' },
+    acp: { command: ['copilot', '--acp'], install: 'npm install -g @github/copilot@1.0.125', maker: 'vendor' },
   },
   {
     id: 'qwen-code', name: 'Qwen Code', aliases: ['qwen', 'alibaba'], about: 'Alibaba\'s terminal agent.',
     home: 'https://github.com/QwenLM/qwen-code',
-    acp: { command: ['npx', '@qwen-code/qwen-code@0.29.10', '--acp', '--experimental-skills'], maker: 'vendor' },
+    acp: { command: ['qwen', '--acp', '--experimental-skills'], install: 'npm install -g @qwen-code/qwen-code@0.29.10', maker: 'vendor' },
   },
   {
     id: 'goose', name: 'Goose', aliases: ['block'], about: 'Block\'s open-source agent.',
@@ -227,12 +232,12 @@ const ENTRIES = [
   {
     id: 'cline', name: 'Cline', about: 'The Cline coding agent.',
     home: 'https://cline.bot',
-    acp: { command: ['npx', 'cline@3.0.76', '--acp'], maker: 'vendor' },
+    acp: { command: ['cline', '--acp'], install: 'npm install -g cline@3.0.76', maker: 'vendor' },
   },
   {
     id: 'auggie', name: 'Auggie', aliases: ['augment', 'augment code'], about: 'Augment Code\'s terminal agent.',
     home: 'https://www.augmentcode.com',
-    acp: { command: ['npx', '@augmentcode/auggie@0.37.0', '--acp'], env: { AUGMENT_DISABLE_AUTO_UPDATE: '1' }, maker: 'vendor' },
+    acp: { command: ['auggie', '--acp'], install: 'npm install -g @augmentcode/auggie@0.37.0', env: { AUGMENT_DISABLE_AUTO_UPDATE: '1' }, maker: 'vendor' },
   },
   {
     id: 'mistral-vibe', name: 'Mistral Vibe', aliases: ['mistral', 'vibe'], about: 'Mistral\'s terminal agent.',
@@ -248,7 +253,7 @@ const ENTRIES = [
     id: 'droid', name: 'Droid', aliases: ['factory', 'factory droid'], about: 'Factory\'s coding agent.',
     home: 'https://factory.ai',
     acp: {
-      command: ['npx', 'droid@1.33.0', 'exec', '--output-format', 'acp-daemon'], maker: 'vendor',
+      command: ['droid', 'exec', '--output-format', 'acp-daemon'], install: 'npm install -g droid@1.33.0', maker: 'vendor',
       // The registry's own settings: without them the agent updates itself on start.
       env: { DROID_DISABLE_AUTO_UPDATE: 'true', FACTORY_DROID_AUTO_UPDATE_ENABLED: 'false' },
     },
@@ -256,12 +261,12 @@ const ENTRIES = [
   {
     id: 'qoder', name: 'Qoder', about: 'The Qoder CLI agent.',
     home: 'https://qoder.com',
-    acp: { command: ['npx', '@qoder-ai/qodercli@1.1.111', '--acp'], maker: 'vendor' },
+    acp: { command: ['qodercli', '--acp'], install: 'npm install -g @qoder-ai/qodercli@1.1.111', maker: 'vendor' },
   },
   {
     id: 'kilo', name: 'Kilo Code', aliases: ['kilocode'], about: 'The Kilo Code CLI agent.',
     home: 'https://kilocode.ai',
-    acp: { command: ['npx', '@kilocode/cli@7.8.32', 'acp'], maker: 'vendor' },
+    acp: { command: ['kilo', 'acp'], install: 'npm install -g @kilocode/cli@7.8.32', maker: 'vendor' },
   },
   {
     id: 'devin', name: 'Devin', aliases: ['cognition'], about: 'Cognition\'s Devin CLI.',
@@ -273,7 +278,7 @@ const ENTRIES = [
     about: 'An agent marketplace and task router. It is not a model provider.',
     home: 'https://agoragentic.com',
     acp: {
-      command: ['npx', 'agoragentic-mcp@1.3.0', '--acp'], maker: 'vendor',
+      command: ['agoragentic-mcp', '--acp'], install: 'npm install -g agoragentic-mcp@1.3.0', maker: 'vendor',
       note: 'It sells tasks from other agents and takes payment from a wallet. Read its terms before signing in.',
     },
     unsupported: 'It has no chat endpoint, so it cannot be a pooled backend. It can only be registered as a coding agent.',

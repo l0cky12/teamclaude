@@ -11,7 +11,7 @@
 // fake agent and a config held in memory.
 
 import { PROVIDER_CATALOG, searchCatalog, entryKinds } from './provider-catalog.js';
-import { AcpAgentError, listAcpAgents, setAcpCustomCommands, isCustomAgent } from './acp-agents.js';
+import { AcpAgentError, listAcpAgents, setAcpCustomCommands, isCustomAgent, installHint } from './acp-agents.js';
 import { formatAcpCommand, maskAcpCommand } from './acp-command.js';
 
 export const PROVIDERS_USAGE = [
@@ -63,6 +63,8 @@ export function providerLines(entries) {
         lines.push(`  ${KIND_LABEL.backend}: in the dashboard's Sign in popup. Requests go to ${entry.backend.upstream}`);
       } else if (kind === 'acp' && entry.acp) {
         lines.push(`  ${KIND_LABEL.acp}: teamclaude acp add ${entry.id}   runs: ${formatAcpCommand(entry.acp.command)}`);
+        // TeamClaude starts the program and never fetches it.
+        if (entry.acp.install) lines.push(`    if that program is missing, install it yourself: ${entry.acp.install}`);
       }
     }
     if (entry.unsupported) lines.push(`  ${KIND_LABEL.unsupported}: ${entry.unsupported}`);
@@ -176,6 +178,8 @@ export async function runAcpCommand(args, { agents, config, update, io, interact
         io.out(`  runs: ${a.commandText}`);
         if (a.envNames.length) io.out(`  with: ${a.envNames.join(', ')}`);
         io.out(`  program: ${a.program || 'not found on this machine'}`);
+        if (!a.program && a.install) io.out(`  to install it: ${a.install}`);
+        if (a.downloads) io.out('  note: this command downloads a package from the internet when it starts');
         if (a.blocked) io.out('  will not start: typed commands are turned off (teamclaude acp custom on)');
       }
       io.out(`Typed commands: ${settings?.acpCustomCommands === true ? 'on' : 'off'}`);
@@ -221,6 +225,12 @@ export async function runAcpCommand(args, { agents, config, update, io, interact
       held.command.forEach((/** @type {string} */ word, /** @type {number} */ i) => io.out(`  ${i === 0 ? 'program ' : `argument ${i}`}: ${JSON.stringify(word)}`));
       if (held.envNames.length) io.out(`  with these variables set: ${held.envNames.join(', ')}`);
       io.out(`  program found at: ${held.program || 'not found on this machine yet'}`);
+      if (!held.program && held.install) io.out(`  to install it, run this yourself: ${held.install}`);
+      if (held.downloads) {
+        io.out('');
+        io.out('  Warning: this command downloads a package from the internet and runs it, each time it starts.');
+        io.out('  TeamClaude cannot check what is downloaded. Installing the program once and naming it here is safer.');
+      }
       io.out('');
       if (!parsed.yes) {
         if (!interactive) { io.err('Nothing was registered: confirm with --yes when there is no terminal to ask on.'); return 1; }
@@ -246,6 +256,8 @@ export async function runAcpCommand(args, { agents, config, update, io, interact
       const status = await agents.wait(run);
       const result = status.result || {};
       for (const line of checkLines(result)) io.out(line);
+      const install = result.failure === 'not-found' ? installHint(agent) : null;
+      if (install) io.out(`To install it, run this yourself: ${install}`);
       return result.ok ? 0 : 1;
     }
 

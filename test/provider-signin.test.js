@@ -134,7 +134,7 @@ test('a new account is named after its provider, with a number when that is take
 });
 
 test('the catalog lists every provider with what can be done for it, and no secret', async () => {
-  const { signIns } = harness({ accounts: [{ name: 'demo-a@example.com', type: 'apikey', apiKey: 'sk-demo-1' }], found: (p) => (p === 'npx' ? '/usr/bin/npx' : null) });
+  const { signIns } = harness({ accounts: [{ name: 'demo-a@example.com', type: 'apikey', apiKey: 'sk-demo-1' }], found: (p) => (p === 'claude-agent-acp' ? '/usr/bin/claude-agent-acp' : null) });
   const view = await signIns.catalog();
   assert.equal(view.customBackendId, CUSTOM_BACKEND_ID);
   assert.deepEqual(view.agents, []);
@@ -146,8 +146,13 @@ test('the catalog lists every provider with what can be done for it, and no secr
   assert.deepEqual(by.claude.kinds, ['signin', 'acp']);
   assert.equal(by.claude.tile, true);
   assert.equal(by.claude.signin, 'claude');
-  assert.equal(by.claude.acp?.installed, true, 'npx is on this (pretend) machine');
+  assert.equal(by.claude.acp?.installed, true, 'its program is on this (pretend) machine');
+  assert.equal(by.claude.acp?.commandText, 'claude-agent-acp');
+  assert.match(String(by.claude.acp?.install), /^npm install -g @agentclientprotocol\/claude-agent-acp@\d+\.\d+\.\d+$/);
+  assert.equal(by.gemini.acp?.installed, false);
+  assert.equal(by.gemini.acp?.install, 'npm install -g @google/gemini-cli@0.73.0', 'a missing program comes with how to get it');
   assert.equal(by.opencode.acp?.installed, false);
+  assert.equal(by.opencode.acp?.install, null);
   assert.equal(by.opencode.acp?.commandText, 'opencode acp');
   assert.equal(by.opencode.acp?.login, 'opencode auth login');
   assert.deepEqual(by.muse.acp?.env, { MUSE_EXPERIMENTAL_ACP: 'on' });

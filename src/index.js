@@ -4029,10 +4029,18 @@ async function acpCommand() {
     // The same line the server logs, so a registration made here is on record too.
     log: (event) => console.error(`[TeamClaude] ${event.message}`),
   });
-  const stop = () => { agents.stopAll().finally(() => process.exit(130)); };
-  process.once('SIGINT', stop);
+  // An agent runs in a process group of its own, so a signal that ends this
+  // command does not reach it: without this it would be left running. Each
+  // signal stops the agents first and then exits the way the signal would
+  // have. A second signal while that happens changes nothing.
+  /** @type {Promise<void>|null} */
+  let stopping = null;
+  /** @type {[NodeJS.Signals, () => void][]} */
+  const handlers = /** @type {[NodeJS.Signals, number][]} */ ([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]])
+    .map(([signal, code]) => [signal, () => { stopping ??= agents.stopAll().catch(() => {}).finally(() => process.exit(code)); }]);
+  for (const [signal, handler] of handlers) process.on(signal, handler);
   try {
-    return await runAcpCommand(args.slice(1), {
+    const code = await runAcpCommand(args.slice(1), {
       agents,
       config: settings,
       update: atomicConfigUpdate,
@@ -4046,8 +4054,12 @@ async function acpCommand() {
         }),
       },
     });
+    // A stopped check also ends the command above. Wait for the handler, so
+    // the exit code is the signal's and not that of a check that failed.
+    if (stopping) await stopping;
+    return code;
   } finally {
-    process.removeListener('SIGINT', stop);
+    for (const [signal, handler] of handlers) process.removeListener(signal, handler);
   }
 }
 

@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ACP_AUTH_REQUIRED, ACP_PROTOCOL_VERSION, agentEnvironment, agentTextCleaner, maskAgentText, probeAcpAgent } from '../src/acp-client.js';
+import { ACP_AUTH_REQUIRED, ACP_PROTOCOL_VERSION, agentEnvironment, agentTextCleaner, inheritedSecrets, maskAgentText, probeAcpAgent } from '../src/acp-client.js';
 import { fakeAcpCommand } from '../test-helpers/fake-acp-agent.js';
 
 // Every test here starts the fake agent (test-helpers/fake-acp-agent.js): a
@@ -257,6 +257,43 @@ test('a value given to the agent as a setting never comes back, whichever field 
   assert.deepEqual(result.agent, { name: 'fake [hidden]', title: 'Fake [hidden]', version: '1 [hidden]' });
   assert.deepEqual(result.authMethods, [{ id: 'login [hidden]', name: 'Sign in as [hidden]', description: 'Uses [hidden]', type: 'agent' }]);
   assert.match(result.stderr, /started with \[hidden\]/);
+});
+
+test('a value the agent only inherits from the proxy\'s environment never comes back either', async () => {
+  // Nothing was given to the agent as a setting: the value is in the
+  // environment the proxy itself runs in, as a key in the owner's shell is.
+  const SECRET = 'plain inherited value';
+  const result = await probeAcpAgent({ command: fakeAcpCommand('echoes-secret'), baseEnv: { ...process.env, FAKE_ACP_EXTRA: SECRET } });
+  assert.equal(result.ok, true, result.message);
+  assert.ok(!JSON.stringify(result).includes(SECRET), JSON.stringify(result));
+  assert.deepEqual(result.agent, { name: 'fake [hidden]', title: 'Fake [hidden]', version: '1 [hidden]' });
+  assert.deepEqual(result.authMethods, [{ id: 'login [hidden]', name: 'Sign in as [hidden]', description: 'Uses [hidden]', type: 'agent' }]);
+  assert.match(result.stderr, /started with \[hidden\]/);
+
+  // And the method can still be used: the agent is sent the id it offered.
+  const signedIn = await probeAcpAgent({ command: fakeAcpCommand('echoes-secret'), baseEnv: { ...process.env, FAKE_ACP_EXTRA: SECRET }, authenticate: 'login [hidden]' });
+  assert.equal(signedIn.authenticated, true, signedIn.message);
+  assert.ok(!JSON.stringify(signedIn).includes(SECRET), JSON.stringify(signedIn));
+});
+
+test('every inherited value counts as one to hide, apart from the ones that only say where things are', () => {
+  const values = inheritedSecrets({
+    PATH: '/usr/local/bin:/usr/bin', HOME: '/home/demo', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', XDG_RUNTIME_DIR: '/run/user/1000',
+    TMPDIR: '/tmp/demo', Path: 'C:\\Windows\\system32', USERPROFILE: 'C:\\Users\\demo',
+    SOME_TOOL_SETTING: 'plain inherited value',
+    HTTPS_PROXY: 'http://demo-user:demo%2Fpass@proxy.example.com:8080',
+    TEAMCLAUDE_API_KEY: 'tc-demo-key',
+    GONE: undefined,
+  });
+  assert.deepEqual(values, [
+    'plain inherited value',
+    'http://demo-user:demo%2Fpass@proxy.example.com:8080', 'demo%2Fpass', 'demo/pass',
+  ], 'the proxy\'s own settings are not inherited at all, so they need no hiding');
+
+  // What is hidden is the value wherever it appears; the short and the plain are left alone.
+  const clean = agentTextCleaner({}, inheritedSecrets({ HOME: '/home/demo', SOME_TOOL_SETTING: 'plain inherited value', SHORT: 'abc' }));
+  assert.equal(clean('started in /home/demo with plain inherited value and abc'), 'started in /home/demo with [hidden] and abc');
+  assert.equal(clean('proxy password demo/pass'), 'proxy password demo/pass', 'a value that was never inherited is not known');
 });
 
 test('a sign-in method is named by the id that was shown, and the agent is sent its own id', async () => {

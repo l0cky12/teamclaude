@@ -192,6 +192,26 @@ export function formatAcpCommand(argv) {
 }
 
 /** What stands in for a value that is not shown. */
+/** Programs whose whole job is to fetch a package and run it. */
+const PACKAGE_RUNNERS = new Set(['npx', 'bunx', 'pnpx', 'uvx', 'pipx']);
+/** Package managers, and the sub-commands of theirs that do the same. */
+const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'uv', 'deno']);
+const RUNNER_VERBS = new Set(['exec', 'x', 'dlx', 'run', 'tool']);
+
+/**
+ * Whether a command fetches a package before it runs one (`npx agent`,
+ * `pnpm dlx agent`). Starting such a command can download code, and the
+ * things that code depends on, that nobody looked at. The built-in list has
+ * none, and a typed one is shown with a warning.
+ * @param {readonly string[]} argv
+ * @returns {boolean}
+ */
+export function fetchesPackage(argv) {
+  const program = String(argv[0] ?? '').split(/[\\/]/).pop()?.toLowerCase().replace(/\.(?:cmd|exe|bat|ps1)$/, '') ?? '';
+  if (PACKAGE_RUNNERS.has(program)) return true;
+  return PACKAGE_MANAGERS.has(program) && RUNNER_VERBS.has(String(argv.slice(1).find((a) => !a.startsWith('-')) ?? '').toLowerCase());
+}
+
 const HIDDEN = '[hidden]';
 
 // An option or NAME whose value is a credential: `--api-key`, `-token`,

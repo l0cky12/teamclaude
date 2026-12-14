@@ -25,7 +25,7 @@ import { safeLine } from './safe-text.js';
 import { catalogEntry } from './provider-catalog.js';
 import {
   AcpCommandError, validateAcpCommand, parseAcpCommandLine, validateAcpEnv, parseAcpEnvLines,
-  formatAcpCommand, findProgram, maskAcpCommand, refuseSecretArgs,
+  formatAcpCommand, findProgram, maskAcpCommand, refuseSecretArgs, fetchesPackage,
 } from './acp-command.js';
 import { probeAcpAgent } from './acp-client.js';
 
@@ -93,6 +93,31 @@ function sameEnv(a, b) {
 export function catalogCommands(catalogId) {
   const acp = catalogEntry(catalogId)?.acp;
   return acp ? [acp.command, ...(acp.alternates || [])].map((c) => [...c]) : [];
+}
+
+/**
+ * What the pages say about getting an agent's program: the catalog's install
+ * command for one of its own agents, shown and never run, and whether a typed
+ * command is one that downloads a package each time it starts.
+ * @param {Pick<AcpAgentEntry, 'command'|'env'|'catalogId'>} agent
+ * @param {boolean} custom
+ * @returns {{ install: string|null, downloads: boolean }}
+ */
+function programNotes(agent, custom) {
+  return {
+    install: custom ? null : catalogEntry(agent.catalogId)?.acp?.install ?? null,
+    downloads: fetchesPackage(agent.command),
+  };
+}
+
+/**
+ * The command that installs a registered agent's program, when the catalog
+ * knows one. It is for showing to the owner; nothing here runs it.
+ * @param {Pick<AcpAgentEntry, 'command'|'env'|'catalogId'>} agent
+ * @returns {string|null}
+ */
+export function installHint(agent) {
+  return programNotes(agent, isCustomAgent(agent)).install;
 }
 
 /**
@@ -333,6 +358,7 @@ export class AcpAgents {
       ...this.envView(spec, custom),
       custom,
       program: await this.find(spec.command[0]),
+      ...programNotes(spec, custom),
     };
   }
 
@@ -508,6 +534,7 @@ export class AcpAgents {
       blocked: custom && !customAllowed,
       addedAt: agent.addedAt ?? null,
       program: await this.find(agent.command[0]),
+      ...programNotes(agent, custom),
       running: running ? running.id : null,
       last: last ? { at: new Date(last.at).toISOString(), action: last.action, ...last.result } : null,
     };

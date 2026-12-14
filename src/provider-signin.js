@@ -180,6 +180,8 @@ export class ProviderSignIns {
           login: entry.acp.login ?? null,
           note: entry.acp.note ?? null,
           installed: program !== null,
+          // Shown when the program is missing. The proxy never runs it.
+          install: entry.acp.install ?? null,
         };
       }
       return {

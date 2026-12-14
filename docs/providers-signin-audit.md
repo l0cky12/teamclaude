@@ -177,8 +177,9 @@ The rule that follows:
 
 What stays true with the key off: a local program could still register a
 built-in agent and start its check. That runs a vendor's published program
-with fixed arguments and sends it no prompt. For the `npx` entries it also
-downloads that package, at the version fixed in the list.
+with fixed arguments and sends it no prompt. It runs only if that program is
+already installed. No built-in command fetches a package (see the changes
+after the second review, below).
 
 ### Reading the settings on each request
 
@@ -236,6 +237,35 @@ test that fails without the fix.
 7. A vendor from the built-in list with an address on this machine skipped
    the check that refuses the proxy's own address. It goes through the same
    check as a typed address now.
+
+### Changes after the second review
+
+The second review confirmed six of the seven fixes above and found three more
+problems. All three were real.
+
+1. An agent inherits the environment the proxy runs in. A key in the owner's
+   shell, under any name and in any shape, could come back in the agent's
+   name, its sign-in methods or its error output. Every inherited value
+   (6 characters or longer) is now replaced as well, except for a short list
+   of variables that only say where things are (`PATH`, `HOME`, `LANG`,
+   `TMPDIR` and the like). The password inside a web address is replaced by
+   itself too.
+2. `teamclaude acp check` stopped its agent on Ctrl+C only. The agent runs in
+   its own process group, so `SIGTERM` or a closed terminal ended the command
+   and left the agent running. All three signals now stop the agent first.
+   The command then exits with 130, 143 or 129.
+3. Sixteen built-in commands started with `npx`. A check could therefore
+   download a package and its dependencies from npm. A fixed version in the
+   command does not fix what the package depends on. That broke the rule that
+   the only outside calls are a provider's own sign-in or API. Each built-in
+   command now names the installed program. The catalog keeps the install
+   command (`npm install -g <package>@<version>`) as text that is shown and
+   never run. A missing program is reported, and nothing is fetched. A test
+   refuses any future catalog command that uses a package runner. A command
+   the owner types on the machine may still use one. It gets a warning.
+
+The program names come from each package's `bin` entry on the npm registry.
+No package was installed to confirm them.
 
 ## What could not be confirmed
 

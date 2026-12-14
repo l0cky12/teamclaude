@@ -12,9 +12,11 @@ import { fakeAcpCommand } from '../test-helpers/fake-acp-agent.js';
 // catalog command is ever run.
 
 /**
- * @param {{ disk?: Record<string, any>, answers?: string[], interactive?: boolean }} [opts]
+ * @param {{ disk?: Record<string, any>, answers?: string[], interactive?: boolean, missing?: boolean }} [opts]
+ *   `missing` stands for a machine with none of the programs: nothing is found
+ *   on it, and starting one fails the way a missing program does.
  */
-function harness({ disk = {}, answers = [], interactive = true } = {}) {
+function harness({ disk = {}, answers = [], interactive = true, missing = false } = {}) {
   const state = { disk };
   /** @type {string[]} */ const out = [];
   /** @type {string[]} */ const err = [];
@@ -22,14 +24,24 @@ function harness({ disk = {}, answers = [], interactive = true } = {}) {
   /** @type {Array<{ type: string, message: string }>} */ const events = [];
   const config = async () => state.disk;
   const update = async (/** @type {(disk: Record<string, any>) => void} */ fn) => { fn(state.disk); };
-  const agents = new AcpAgents({ config, update, version: '0', log: (event) => events.push(event) });
+  /** @type {string[][]} */ const started = [];
+  const agents = new AcpAgents({
+    config, update, version: '0', log: (event) => events.push(event),
+    ...(missing ? {
+      find: async () => null,
+      probe: /** @type {any} */ (async (/** @type {{ command: string[] }} */ opts) => {
+        started.push(opts.command);
+        return { ok: false, failure: 'not-found', message: `"${opts.command[0]}" was not found on this machine. Install it, or give its full path`, agent: null, protocolVersion: null, authMethods: [], signedIn: null, authenticated: null, stderr: '' };
+      }),
+    } : {}),
+  });
   const io = {
     out: (/** @type {string} */ line) => { out.push(line); },
     err: (/** @type {string} */ line) => { err.push(line); },
     ask: async (/** @type {string} */ question) => { asked.push(question); return answers.shift() ?? ''; },
   };
   const run = (/** @type {string[]} */ args) => runAcpCommand(args, { agents, config, update, io, interactive });
-  return { state, out, err, asked, events, agents, run };
+  return { state, out, err, asked, events, agents, run, started };
 }
 
 /** @param {string[]} args */
@@ -71,14 +83,17 @@ test('each kind of provider gets its own line, in plain words', () => {
   const claude = lines('claude');
   assert.equal(claude[0], 'Claude  (claude)');
   assert.equal(claude[2], "  sign in with your subscription: teamclaude login, or the dashboard's Sign in button");
-  assert.match(claude[3], /^ {2}coding agent \(registered and checked, not routed\): teamclaude acp add claude {3}runs: npx @agentclientprotocol\/claude-agent-acp@/);
+  assert.equal(claude[3], '  coding agent (registered and checked, not routed): teamclaude acp add claude   runs: claude-agent-acp');
+  assert.match(claude[4], /^ {4}if that program is missing, install it yourself: npm install -g @agentclientprotocol\/claude-agent-acp@\d+\.\d+\.\d+$/);
+  assert.ok(!lines('opencode').some((l) => l.includes('install it yourself')), 'no hint where the catalog has none');
   assert.match(lines('codex')[2], /teamclaude login --codex,/);
   const groq = lines('groq');
   assert.equal(groq.length, 4);
   assert.match(groq[2], /^ {2}not possible: /);
   const gemini = lines('gemini');
   assert.match(gemini[2], /^ {2}coding agent .*teamclaude acp add gemini/);
-  assert.match(gemini[3], /^ {2}not possible: The Gemini API answers OpenAI's format only/);
+  assert.equal(gemini[3], '    if that program is missing, install it yourself: npm install -g @google/gemini-cli@0.73.0');
+  assert.match(gemini[4], /^ {2}not possible: The Gemini API answers OpenAI's format only/);
 });
 
 test('acp add splits its options from the command after --', () => {
@@ -140,6 +155,43 @@ test('acp add registers an agent from the built-in list after showing the exact 
   assert.ok(h.out.includes('  runs: muse acp'));
   assert.ok(h.out.includes('  with: MUSE_EXPERIMENTAL_ACP'));
   assert.ok(!h.out.some((l) => l.includes('will not start')));
+});
+
+test('a missing program is named with the command that installs it, which is shown and never run', async () => {
+  const INSTALL = 'npm install -g @google/gemini-cli@0.73.0';
+  const h = harness({ missing: true });
+  assert.equal(await h.run(['add', 'gemini', '--yes']), 0);
+  assert.ok(h.out.includes('  program found at: not found on this machine yet'));
+  assert.ok(h.out.includes(`  to install it, run this yourself: ${INSTALL}`));
+  assert.deepEqual(h.started, [], 'registering starts nothing');
+
+  h.out.length = 0;
+  assert.equal(await h.run(['list']), 0);
+  assert.ok(h.out.includes('  program: not found on this machine'));
+  assert.ok(h.out.includes(`  to install it: ${INSTALL}`));
+
+  h.out.length = 0;
+  assert.equal(await h.run(['check', 'Gemini CLI']), 1);
+  assert.deepEqual(h.started, [['gemini', '--acp']], 'the check tried the program itself and nothing that would fetch it');
+  assert.match(h.out[1], /^It did not answer: "gemini" was not found on this machine/);
+  assert.equal(h.out[2], `To install it, run this yourself: ${INSTALL}`);
+});
+
+test('a typed command that downloads a package gets a warning before the question, and a note in the list', async () => {
+  const h = harness({ disk: { acpCustomCommands: true }, missing: true, answers: ['n'] });
+  assert.equal(await h.run(['add', '--name', 'Fetched', '--', 'npx', '@example/agent@1.0.0', '--acp']), 1);
+  const warning = h.out.findIndex((l) => l.startsWith('  Warning: this command downloads a package from the internet and runs it'));
+  assert.ok(warning > 0, h.out.join('\n'));
+  assert.deepEqual(h.asked, ['Register it? [y/N] ']);
+  assert.equal(h.state.disk.acpAgents, undefined, 'the answer was no');
+
+  h.out.length = 0;
+  assert.equal(await h.run(['add', '--name', 'Fetched', '--yes', '--', 'npx', '@example/agent@1.0.0', '--acp']), 0);
+  h.out.length = 0;
+  assert.equal(await h.run(['list']), 0);
+  assert.ok(h.out.includes('  note: this command downloads a package from the internet when it starts'));
+  assert.ok(!h.out.some((l) => l.includes('to install it')), 'a typed command has no install hint');
+  assert.deepEqual(h.started, []);
 });
 
 test('acp add registers nothing without a yes', async () => {
