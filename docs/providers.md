@@ -24,6 +24,35 @@ An API key works only for a vendor that answers in Anthropic's Messages
 format. TeamClaude passes requests through as they are and does not translate
 between formats. That is why Groq and the Gemini API are not on the key list.
 
+## The sign-in window
+
+The dashboard's **Accounts** page has a **Sign in** button. It opens a window
+with three parts:
+
+- Seven tiles for the names asked for most: Claude, Codex, Grok, OpenCode,
+  Antigravity, Muse Code and Pi.
+- A search box over every provider and coding agent on the list. Type a few
+  letters, move with the arrow keys, and press Enter. Each entry says what it
+  offers: Sign in, API key, Coding agent, or Not available. Opening a name
+  that is not available shows the reason.
+- **Add a backend by its address**, **Add an agent by its command** and
+  **See your coding agents**.
+
+Picking a name shows what can be done with it. Claude, Codex and Grok have a
+**Sign in** button that runs the sign-in described in
+[Signing in from the dashboard](accounts.md#signing-in-from-the-dashboard). A
+provider with an API has a key field. A coding agent has **Add this agent**.
+Some names have more than one of these.
+
+The **Coding agents** button beside **Sign in** opens the list of agents you
+have added, with **Check**, **Sign in** and **Remove** for each.
+
+The window works with the keyboard alone and closes with Escape. On a phone
+it fills the screen. It never shows a key after you typed it. A command is
+shown in full, except for anything in it that looks like a credential.
+
+The window is not offered to a page that holds a client key.
+
 ## Adding an API key
 
 From the terminal you can list what is possible:
@@ -33,8 +62,8 @@ teamclaude providers          # everything
 teamclaude providers kimi     # narrowed by a word
 ```
 
-The key itself is added from the dashboard's sign-in window, or with a
-request to the running proxy from the same machine:
+The key itself is added from [the sign-in window](#the-sign-in-window), or
+with a request to the running proxy from the same machine:
 
 ```sh
 curl -X POST http://127.0.0.1:3456/teamclaude/providers/backend \
@@ -96,8 +125,11 @@ npm install -g @google/gemini-cli@0.73.0
 You run that command yourself. TeamClaude only shows it.
 
 In the dashboard, adding an agent takes two steps. The proxy first answers
-with the exact command it would save. Only after you confirm is it saved.
-Nothing is started until you press Check or Sign in.
+with the exact command it would save, and the window shows it with
+**Yes, add this agent** and **Cancel**. Only after you confirm is it saved.
+Nothing is started until you press Check or Sign in. When the program is not
+installed, the window says so and shows the install command for you to run
+yourself.
 
 ### Any other ACP agent
 
@@ -162,6 +194,12 @@ Rules for a typed command:
 - Adding, removing, checking or signing in an agent works only from the
   machine the proxy runs on. A dashboard opened from another machine can see
   the list and nothing more.
+- The same holds for a [linked instance](usage.md#linked-instances). When
+  the dashboard shows another machine, it can add an API key there, but it
+  only lists that machine's agents. The proxy refuses to pass an agent
+  request on to a linked machine. An older TeamClaude on the passing side
+  does not have this refusal, so update every linked machine. Typed commands
+  stay off on each machine until `teamclaude acp custom on` is run there.
 - A client key cannot add a provider key or touch an agent.
 - Another web page cannot do either (the cross-site check refuses it).
 - Every add, removal and start is written to the proxy log with the command.

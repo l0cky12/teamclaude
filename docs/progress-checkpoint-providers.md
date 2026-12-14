@@ -31,13 +31,13 @@ Branch `providers-signin`. Updated as the work moves. The audit is in
 - [x] Tests with fake servers and a fake ACP agent (9 test files, 142 tests)
 - [x] `docs/providers.md`, configuration and example config
 - [x] All four checks (results below)
-- [ ] Dashboard popup. Waits for the dashboard overhaul (PR #89) to merge.
-      No dashboard file is touched until then
-- [ ] README and `docs/accounts.md` mention. Those files are in the overhaul
-      too, so this waits with the popup
+- [x] Dashboard popup. Built after the dashboard overhaul (PR #89) merged
+      and `master` was merged into this branch. See "The popup" below
+- [x] README, `docs/accounts.md`, `docs/usage.md` and `docs/windows.md`
+      name the one **Sign in** button
 - [x] Review rounds. All three done, see below. The round 3 finding was
       fixed afterwards and that fix is unreviewed
-- [ ] Pull request. Opened as a draft, labelled `needs-human-review`
+- [x] Pull request #90. A draft, labelled `needs-human-review`. Not merged
 
 ## Real runs
 
@@ -139,3 +139,84 @@ fix, so the pull request stays a draft labelled `needs-human-review`.
 - `npm run lint`: clean.
 - `npm run typecheck`: clean.
 - `npm run typecheck:strict`: 1596 diagnostics, base 1596.
+
+## The popup
+
+Built after the dashboard overhaul (PR #89) merged. `master` (`1cd9667`) was
+merged into this branch first. No reviewer has looked at the popup: the three
+review rounds that `AGENTS.md` allows were used before it existed.
+
+What was built, all in `src/dashboard.js`:
+
+- The Accounts page has one **Sign in** button where it had three
+  ("Sign in to Claude", "Sign in to Codex", "Sign in to Grok"), and a
+  **Coding agents** button next to it.
+- **Sign in** opens a native `<dialog>`. It shows seven tiles (Claude, Codex,
+  Grok, OpenCode, Antigravity, Muse Code, Pi), a search box over the whole
+  list of 38, and three more doors: add a backend by its address, add an
+  agent by its command, see your coding agents.
+- A provider with an API opens a form for a key. The key field is a password
+  field, and the key is never drawn on the page again.
+- A coding agent opens a page with its exact command, then a second
+  "Add this agent?" step with the command and where the program was found.
+  Nothing is added before that second step.
+- The typed-command page says typed commands are turned off, and gives the
+  one command (`teamclaude acp custom on`) that turns them on from the
+  machine itself.
+
+Fixed along the way:
+
+- `src/peers.js` would have passed `acp/*` requests on to a linked instance.
+  Starting a program on another machine from a browser is not something this
+  change allows, so `acp` is now in the list that is never relayed.
+  `test/peers.test.js` checks `acp/prepare`, `acp/confirm`, `acp/run` and
+  `acp/remove`.
+- Pi's install text (`npm install -g pi-acp@…`) was drawn as a hidden email.
+  Commands now go through `commandDisplay`, which leaves a package name with
+  a version alone and hides everything else that looks like a secret.
+- A search result's label was drawn as `[redacted]`. Fixed the same way.
+- On a wide screen the popup sat in the top-left corner. The page's
+  `* { margin: 0 }` reset cancels the margin a dialog centres itself with.
+  The popup now sets `margin:auto` itself, with a test.
+- After the popup closed, the keyboard could start again from the top of the
+  page. Every way of closing now puts focus back on the button that opened
+  it, with a test.
+
+Known limit, not changed: the "Found on this machine" line goes through the
+same secret-hiding as all other page text. A folder whose name starts with
+`tc-` or `sk-` looks like a key to it, so `/tmp/tc-x/bin/opencode` is drawn
+as `/tmp/[redacted]`. Usual install folders (`/usr/local/bin`,
+`~/.local/bin`, nvm, Homebrew, bun, Windows `AppData`) were tried and are
+drawn in full. The command itself is always drawn in full.
+
+### Browser check (fake data only)
+
+Run in a real browser against a throwaway config on its own port, with two
+demo API-key accounts and two fake agent programs built on
+`test-helpers/fake-acp-agent.js`. No real account, key or email was used.
+
+- 390px wide: the popup fills the screen. Escape closes it and focus goes
+  back to **Sign in**.
+- 1280px wide: the popup is centred.
+- Search: "deep" lists DeepSeek only. Arrow Down selects it while the cursor
+  stays in the box. Enter opens it.
+- DeepSeek with a made-up key: the account appears on the Accounts page, and
+  the page's HTML does not contain the key.
+- OpenCode (fake program, signed in): added after the second step. **Check**
+  reports "The agent started and opened a session: it is signed in."
+- Gemini CLI (fake program, not signed in): **Check** reports "The agent
+  started and says it needs a sign-in." and offers a sign-in button.
+- "Add an agent by its command" shows the turned-off page.
+- "Add a backend by its address" shows its form, with the key as a password
+  field.
+
+Not tried: any real provider or real agent program.
+
+### Checks with the popup (Node 20.19.2, this machine)
+
+- `npm test`: 5531 tests, 5530 pass, 0 fail, 1 skipped.
+- `test/dashboard.test.js` on its own: 364 tests, 364 pass.
+- `test/peers.test.js` on its own: 15 tests, 15 pass.
+- `npm run lint`: clean.
+- `npm run typecheck`: clean.
+- `npm run typecheck:strict`: 1596 diagnostics, base `1cd9667` 1596.
