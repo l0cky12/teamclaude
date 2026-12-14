@@ -6288,7 +6288,7 @@ const PAGE = `<!doctype html>
           <div><b>Outside spend</b><span class="tag">Hide an account's "outside" share when it is at or below this. 0 shows every share. Saved to the config file.</span></div>
           <span class="thr">
             <label for="ospVal">Hide at or below</label>
-            <input id="ospVal" aria-label="Hide outside use at or below percent" type="number" min="0" max="100" step="0.1" inputmode="decimal">
+            <input aria-label="Hide outside use at or below percent" id="ospVal" type="number" min="0" max="100" step="0.1" inputmode="decimal">
             <span>%</span>
             <button id="ospSet" class="btn" type="button">Set</button>
           </span>
