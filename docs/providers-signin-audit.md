@@ -267,6 +267,19 @@ problems. All three were real.
 The program names come from each package's `bin` entry on the npm registry.
 No package was installed to confirm them.
 
+### Open after the third review
+
+The third review accepted the three fixes above and found one more problem.
+It is not fixed yet, because the repo allows three review rounds and then
+asks for a person.
+
+TeamClaude keeps only the last 4000 characters of an agent's error output.
+It hides secrets after that cut. If the cut lands in the middle of a key, the
+piece left over is shown, because it no longer matches the whole key. The
+piece can reach the check result that the status route returns. Until this is
+fixed, an agent that prints a key in a long error output can expose most of
+that key.
+
 ## What could not be confirmed
 
 - Muse Code's model API address.

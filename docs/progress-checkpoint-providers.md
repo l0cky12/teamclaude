@@ -35,8 +35,9 @@ Branch `providers-signin`. Updated as the work moves. The audit is in
       No dashboard file is touched until then
 - [ ] README and `docs/accounts.md` mention. Those files are in the overhaul
       too, so this waits with the popup
-- [ ] Review rounds. Rounds 1 and 2 done, see below. Round 3 is the last
-- [ ] Pull request
+- [x] Review rounds. All three done, see below. One finding from round 3
+      is open and waits for a person to decide
+- [ ] Pull request. Opened as a draft, labelled `needs-human-review`
 
 ## Real runs
 
@@ -103,3 +104,21 @@ details are in the audit under "Changes after the second review".
 - `npm run lint`: clean.
 - `npm run typecheck`: clean.
 - `npm run typecheck:strict`: 1596 diagnostics, base 1596.
+
+### Round 3, on commit `132443f`
+
+The reviewer judged all three round 2 fixes adequate and found one more
+blocking problem. Three rounds is the limit in `AGENTS.md`, so this one is
+not fixed. The pull request is a draft until a person decides.
+
+1. OPEN. `src/acp-client.js` keeps only the last 4000 characters of what an
+   agent writes to its error output, and hides secrets after that cut. When
+   the cut falls inside a key, the piece that is left no longer matches the
+   key, so it is shown. The reviewer saw a made-up key lose its first
+   character and the other 23 appear in the check result, which the status
+   route and the provider list return.
+
+   The implementer agrees it is a real bug. The proposed fix: after the cut,
+   drop the first line of what is kept whenever anything was cut, because
+   that line may be the tail of something longer. Add a test with a setting's
+   value and an inherited value that each cross the cut.
