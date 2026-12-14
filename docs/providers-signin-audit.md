@@ -267,18 +267,26 @@ problems. All three were real.
 The program names come from each package's `bin` entry on the npm registry.
 No package was installed to confirm them.
 
-### Open after the third review
+### Changes after the third review
 
 The third review accepted the three fixes above and found one more problem.
-It is not fixed yet, because the repo allows three review rounds and then
-asks for a person.
+The repo allows three review rounds and then asks for a person. The owner
+said to fix it. No reviewer has looked at this fix.
 
 TeamClaude keeps only the last 4000 characters of an agent's error output.
-It hides secrets after that cut. If the cut lands in the middle of a key, the
-piece left over is shown, because it no longer matches the whole key. The
-piece can reach the check result that the status route returns. Until this is
-fixed, an agent that prints a key in a long error output can expose most of
-that key.
+It hid secrets after that cut. If the cut landed in the middle of a key, the
+piece left over was shown, because it no longer matched the whole key. The
+piece could reach the check result that the status route returns.
+
+The fix: when anything was cut, the first line of what is kept is not shown.
+`[earlier text left out]` stands in its place. That line is the only one the
+cut can have split, so every line still shown is whole, and a whole key on it
+is hidden as before.
+
+Writing the test showed a second gap of the same kind. A value of several
+lines, such as a private key, was only known as one piece. An agent prints it
+line by line, so no line matched. Each line of such a value (6 characters or
+longer) is now hidden by itself as well.
 
 ## What could not be confirmed
 

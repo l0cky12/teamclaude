@@ -151,6 +151,11 @@ Rules for a typed command:
   things are or which language to use, such as `PATH`, `HOME`, `LANG` and
   `TMPDIR`. The cost: an ordinary word that happens to be the value of one of
   your variables shows as `[hidden]` too.
+- A value of several lines, such as a private key, is hidden line by line.
+- Only the last three lines of an agent's error output are shown, from the
+  last 4000 characters. When older text was dropped, the first line that is
+  left may be the end of a longer one, so it is replaced with
+  `[earlier text left out]`.
 
 ### Who may do this
 

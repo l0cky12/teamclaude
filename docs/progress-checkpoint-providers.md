@@ -28,15 +28,15 @@ Branch `providers-signin`. Updated as the work moves. The audit is in
       `src/acp-client.js`, `src/acp-agents.js`)
 - [x] Control routes (`src/server.js`) and CLI (`src/providers-cli.js`,
       `src/index.js`)
-- [x] Tests with fake servers and a fake ACP agent (9 test files, 139 tests)
+- [x] Tests with fake servers and a fake ACP agent (9 test files, 142 tests)
 - [x] `docs/providers.md`, configuration and example config
 - [x] All four checks (results below)
 - [ ] Dashboard popup. Waits for the dashboard overhaul (PR #89) to merge.
       No dashboard file is touched until then
 - [ ] README and `docs/accounts.md` mention. Those files are in the overhaul
       too, so this waits with the popup
-- [x] Review rounds. All three done, see below. One finding from round 3
-      is open and waits for a person to decide
+- [x] Review rounds. All three done, see below. The round 3 finding was
+      fixed afterwards and that fix is unreviewed
 - [ ] Pull request. Opened as a draft, labelled `needs-human-review`
 
 ## Real runs
@@ -108,17 +108,34 @@ details are in the audit under "Changes after the second review".
 ### Round 3, on commit `132443f`
 
 The reviewer judged all three round 2 fixes adequate and found one more
-blocking problem. Three rounds is the limit in `AGENTS.md`, so this one is
-not fixed. The pull request is a draft until a person decides.
+blocking problem. Three rounds is the limit in `AGENTS.md`, so the pull
+request was opened as a draft with this finding open.
 
-1. OPEN. `src/acp-client.js` keeps only the last 4000 characters of what an
-   agent writes to its error output, and hides secrets after that cut. When
-   the cut falls inside a key, the piece that is left no longer matches the
-   key, so it is shown. The reviewer saw a made-up key lose its first
-   character and the other 23 appear in the check result, which the status
-   route and the provider list return.
+1. `src/acp-client.js` kept only the last 4000 characters of what an agent
+   writes to its error output, and hid secrets after that cut. When the cut
+   fell inside a key, the piece that was left no longer matched the key, so
+   it was shown. The reviewer saw a made-up key lose its first character and
+   the other 23 appear in the check result.
 
-   The implementer agrees it is a real bug. The proposed fix: after the cut,
-   drop the first line of what is kept whenever anything was cut, because
-   that line may be the tail of something longer. Add a test with a setting's
-   value and an inherited value that each cross the cut.
+### After round 3
+
+The owner said to fix the round 3 finding. No reviewer has looked at this
+fix, so the pull request stays a draft labelled `needs-human-review`.
+
+- Fixed in `src/acp-client.js` (`stderrTail`): when anything was cut, the
+  first line of what is kept is replaced with `[earlier text left out]`.
+  `test/acp-client.test.js` cuts a setting's value and an inherited value at
+  three places each. Run against the old code, that test showed
+  `lain demo value`.
+- Found while writing the test, same kind of gap: a value of several lines
+  was only known as one piece, and an agent prints it line by line. Each line
+  is now hidden by itself (`agentTextCleaner`).
+
+### Checks after the fix (Node 20.19.2, this machine)
+
+- `npm test`: 5493 tests, 5490 pass, 2 fail, 1 skipped. The two failures are
+  the `mitm-drain` and `server-drain` tests that fail on the baseline.
+- `test/acp-client.test.js` on its own: 32 tests, 32 pass.
+- `npm run lint`: clean.
+- `npm run typecheck`: clean.
+- `npm run typecheck:strict`: 1596 diagnostics, base 1596.

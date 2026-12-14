@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ACP_AUTH_REQUIRED, ACP_PROTOCOL_VERSION, agentEnvironment, agentTextCleaner, inheritedSecrets, maskAgentText, probeAcpAgent } from '../src/acp-client.js';
+import { ACP_AUTH_REQUIRED, ACP_PROTOCOL_VERSION, STDERR_KEEP, agentEnvironment, agentTextCleaner, inheritedSecrets, maskAgentText, probeAcpAgent, stderrTail } from '../src/acp-client.js';
 import { fakeAcpCommand } from '../test-helpers/fake-acp-agent.js';
 
 // Every test here starts the fake agent (test-helpers/fake-acp-agent.js): a
@@ -294,6 +294,57 @@ test('every inherited value counts as one to hide, apart from the ones that only
   const clean = agentTextCleaner({}, inheritedSecrets({ HOME: '/home/demo', SOME_TOOL_SETTING: 'plain inherited value', SHORT: 'abc' }));
   assert.equal(clean('started in /home/demo with plain inherited value and abc'), 'started in /home/demo with [hidden] and abc');
   assert.equal(clean('proxy password demo/pass'), 'proxy password demo/pass', 'a value that was never inherited is not known');
+});
+
+/**
+ * The fake agent's command for an error output that is `over` characters
+ * longer than what the client keeps, and that opens with `secret`. The cut
+ * then falls `over` characters into the secret.
+ * @param {string} secret
+ * @param {number} over
+ */
+function longStderrCommand(secret, over) {
+  const fixed = `${secret} \nfake agent: last line\n`.length;
+  return [...fakeAcpCommand('long-stderr'), String(STDERR_KEEP + over - fixed)];
+}
+
+test('a value that the cut in a long error output falls inside is not shown in part', async () => {
+  // Only the end of the error output is kept. A value that starts before the
+  // cut loses its first characters, and what is left no longer matches the
+  // value, so hiding by value cannot catch it: the line it is on has to go.
+  for (const [how, SECRET] of /** @type {const} */ ([['env', 'plain demo value'], ['baseEnv', 'plain inherited value']])) {
+    for (const over of [1, 3, SECRET.length - 1]) {
+      const options = how === 'env'
+        ? { env: { FAKE_ACP_EXTRA: SECRET } }
+        : { baseEnv: { ...process.env, FAKE_ACP_EXTRA: SECRET } };
+      const result = await probeAcpAgent({ command: longStderrCommand(SECRET, over), ...options });
+      assert.equal(result.ok, true, result.message);
+      assert.equal(result.stderr, '[earlier text left out] | fake agent: last line', `${how}, cut ${over} characters in`);
+    }
+    // Nothing is cut when the output just fits, and the value is hidden whole.
+    const options = how === 'env'
+      ? { env: { FAKE_ACP_EXTRA: SECRET } }
+      : { baseEnv: { ...process.env, FAKE_ACP_EXTRA: SECRET } };
+    const fits = await probeAcpAgent({ command: longStderrCommand(SECRET, 0), ...options });
+    assert.match(fits.stderr, /^\[hidden\] \[hidden\] \| fake agent: last line$/, fits.stderr);
+  }
+});
+
+test('stderrTail keeps the last three lines, and drops the first one when the text was cut', () => {
+  assert.equal(stderrTail('one\ntwo\r\n\nthree\nfour\n', false), 'two | three | four');
+  assert.equal(stderrTail('whole line\nlast\n', false), 'whole line | last');
+  // The first line of a cut text may be the end of a key that no pattern knows.
+  assert.equal(stderrTail('k-demo-should-be-hidden\nlast\n', true), '[earlier text left out] | last');
+  assert.equal(stderrTail('k-demo-should-be-hidden and no line break', true), '[earlier text left out]');
+  assert.equal(stderrTail('cut\none\ntwo\nthree\n', true), 'one | two | three');
+  assert.equal(stderrTail('', false), '');
+});
+
+test('a value of several lines is hidden line by line, since an agent prints it that way', () => {
+  const KEY = '-----BEGIN DEMO KEY-----\n  demo+line/one\ndemo+line/two\nab\n-----END DEMO KEY-----';
+  const clean = agentTextCleaner({ DEMO_KEY: KEY });
+  assert.equal(clean('read demo+line/one'), 'read [hidden]');
+  assert.equal(clean(stderrTail(`loading\n${KEY}\n`, false)), '[hidden] | ab | [hidden]', 'a line too short to be a secret stays');
 });
 
 test('a sign-in method is named by the id that was shown, and the agent is sent its own id', async () => {

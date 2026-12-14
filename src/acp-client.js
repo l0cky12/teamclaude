@@ -31,7 +31,10 @@ export const ACP_AUTH_REQUIRED = -32000;
 // a line break is not speaking the protocol, and the buffer must not grow
 // without limit while it does.
 const MAX_LINE_BYTES = 1024 * 1024;
-const STDERR_KEEP = 4000;
+// How much of the end of an agent's error output is kept. Exported so a test
+// can place the cut where it wants it.
+export const STDERR_KEEP = 4000;
+const CUT_MARKER = '[earlier text left out]';
 // The most this client queues for an agent that is not reading. Every request
 // an agent sends gets a short refusal back, so an agent that keeps asking and
 // never reads would otherwise make the proxy hold an ever longer queue.
@@ -164,14 +167,37 @@ export function maskAgentText(text, max = 300) {
  */
 export function agentTextCleaner(env = {}, more = []) {
   // Longest first, so a value that contains another one is replaced whole.
-  const secrets = [...new Set([...Object.values(env), ...more])]
-    .filter((v) => typeof v === 'string' && v.length >= MIN_SECRET_LENGTH)
+  // A value of several lines, such as a private key, is also known line by
+  // line: an agent prints it that way, and its error output is cut into
+  // lines before it is cleaned, so the whole value would never match.
+  const secrets = [...new Set([...Object.values(env), ...more]
+    .filter((v) => typeof v === 'string')
+    .flatMap((v) => (/[\r\n]/.test(v) ? [v, ...v.split(/\r?\n/).map((line) => line.trim())] : [v])))]
+    .filter((v) => v.length >= MIN_SECRET_LENGTH)
     .sort((a, b) => b.length - a.length);
   return (text, max = 300) => {
     let cleaned = String(text ?? '');
     for (const secret of secrets) cleaned = cleaned.split(secret).join('[hidden]');
     return maskAgentText(cleaned, max);
   };
+}
+
+/**
+ * The last lines of what was kept of an agent's error output, joined into one
+ * line. Not yet cleaned: the caller hides the secrets in it.
+ *
+ * Only the end of the output is kept, so the first line of a cut text may be
+ * the tail of a longer one. If a key started before the cut, what is left of
+ * it matches neither the key nor any pattern, and nothing would hide it. So
+ * that line is not shown at all, and a marker says something is missing.
+ * @param {string} kept  the end of the error output
+ * @param {boolean} cut  whether anything before it was thrown away
+ * @returns {string}
+ */
+export function stderrTail(kept, cut) {
+  const lines = kept.split(/\r?\n/);
+  if (cut) lines[0] = CUT_MARKER;
+  return lines.filter(Boolean).slice(-3).join(' | ');
 }
 
 /**
@@ -263,6 +289,7 @@ export async function probeAcpAgent({
   }
 
   let stderr = '';
+  let stderrCut = false;
   let buffer = '';
   let nextId = 1;
   let exited = false;
@@ -328,7 +355,12 @@ export async function probeAcpAgent({
     }
   });
   child.stderr?.setEncoding('utf8');
-  child.stderr?.on('data', (/** @type {string} */ chunk) => { stderr = (stderr + chunk).slice(-STDERR_KEEP); });
+  child.stderr?.on('data', (/** @type {string} */ chunk) => {
+    stderr += chunk;
+    if (stderr.length <= STDERR_KEEP) return;
+    stderr = stderr.slice(-STDERR_KEEP);
+    stderrCut = true;
+  });
   // A write to a program that has already gone raises EPIPE on the stream;
   // the exit handler reports that case.
   child.stdin?.on('error', () => {});
@@ -421,7 +453,7 @@ export async function probeAcpAgent({
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
     await stopAgent(child, gone, () => exited, stopGraceMs);
-    result.stderr = clean(stderr.split(/\r?\n/).filter(Boolean).slice(-3).join(' | '));
+    result.stderr = clean(stderrTail(stderr, stderrCut));
     await rm(cwd, { recursive: true, force: true }).catch(() => {});
   }
 }

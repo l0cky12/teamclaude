@@ -28,6 +28,7 @@ export const FAKE_ACP_MODES = Object.freeze([
   'floods',        // sends requests without end and never reads an answer
   'echoes-secret', // repeats FAKE_ACP_EXTRA on stderr, in its name, title and version, and in its sign-in method
   'echoes-args',   // repeats the arguments after the mode on stderr, then answers like signed-in
+  'long-stderr',   // writes FAKE_ACP_EXTRA, a space, as many letters as the argument after the mode says, and a last line on stderr, then answers like signed-in
 ]);
 
 /**
@@ -104,6 +105,7 @@ function main() {
   const secret = process.env.FAKE_ACP_EXTRA ?? '';
   if (mode === 'echoes-secret') process.stderr.write(`fake agent: started with ${secret}\n`);
   if (mode === 'echoes-args') process.stderr.write(`fake agent: arguments ${process.argv.slice(3).join(' ')}\n`);
+  if (mode === 'long-stderr') process.stderr.write(`${secret} ${'y'.repeat(Number(process.argv[3]) || 0)}\nfake agent: last line\n`);
 
   let authMethods = mode === 'terminal-auth'
     ? [{ id: 'tty', name: 'Sign in from a terminal', type: 'terminal' }]
