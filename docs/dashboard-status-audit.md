@@ -4,6 +4,14 @@ The browser reads the selected TeamRouter proxy. A green connection means that p
 
 This audit uses the six pages in #85, Overview in #86 and the reset and warning views in #88 as its starting point. The new Overview compares Claude and Codex, shows the coverage of each reading and adds backend details to account health. Settings now includes a T3 Code tab. The browser uses the same local status response for both changes.
 
+## What changed on Home
+
+Next resets now sorts all accounts, including disabled ones, by their first reported reset. Numbers identify accounts on the next 24 hours and seven days of the timeline. Shared API limits with the same time get one mark. The calendar includes structured backend resets, prepaid credit cycles and model-specific windows. It cannot turn a balance or a relative time embedded in text into a scheduled reset. The four upcoming windows and the 72-hour return estimate still cover enabled accounts.
+
+Each row gives the local time and countdown, a ring for the highest current fraction used and bars for individual windows. Codex rows show reset credits separately. A low window with an hour or less left gets a warning. A recent reset means the reported deadline passed within 30 minutes. The page remembers that deadline while open. It cannot verify the new allowance until another reading arrives. Expired backend readings lose their percentages too. No recorded use means the proxy reports zero requests and no last use.
+
+The seven-day account lines use daily tokens from the existing local Insights request. The cost area uses daily API-equivalent estimates for priced traffic. The 24-hour Insights range adds a heatmap of hourly request counts. The last bucket is incomplete. No additional provider requests are needed.
+
 ## What each account can tell you
 
 | Account | What the dashboard shows | Other information and gaps |

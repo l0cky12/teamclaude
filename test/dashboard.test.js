@@ -6,7 +6,7 @@ import { AccountManager } from '../src/account-manager.js';
 import { EventLog } from '../src/event-log.js';
 import { createProxyServer, resolveAccountTarget, callerView } from '../src/server.js';
 import {
-  renderDashboardHtml, resetPlan, subscriptionStatus, dashboardCsp, inlineScripts, scopedWeeklyRows, accountTokens,
+  renderDashboardHtml, resetPlan, resetCalendar, subscriptionStatus, dashboardCsp, inlineScripts, scopedWeeklyRows, accountTokens,
   accountBadges, thresholdBadgeText,
   sessionRows, filterSessionRows, sortRows, uniqSorted,
   switchRequest, switchOutcome, accountControlRequest, accountControlOutcome, routeRows, problems, STARVED_MIN, STARVED_LIST_MAX,
@@ -160,7 +160,7 @@ test('backend exhaustion clears when all structured windows expire, without a ne
     assert.equal(accountQuotaExhausted(account, now), true);
     assert.equal(accountQuotaExhausted(account, now + 100), false, 'reset alone makes the account visible again');
     assert.deepEqual(accountMeters(account, undefined, now + 100).slots, [null, null, null]);
-    assert.deepEqual(backendQuotaRows(backend, now + 100), { rows: [], text: 'Plan: cached quota reading' });
+    assert.deepEqual(backendQuotaRows(backend, now + 100), { rows: [], text: 'Reset · not read since' });
   }
   assert.equal(accountQuotaExhausted({ quota: { backend: {
     utilization: 1, windows: { fiveHour: { utilization: 1, resetAt: now }, weekly: { utilization: 1, resetAt: null } },
@@ -5399,4 +5399,61 @@ test('Grok device sign-in checks a code locally without printing it or the appro
   verify.fire('input');
   assert.equal(page.labelled('Codes match.'), 1);
   assert.equal(page.requests.length, pending);
+});
+
+test('reset calendar ranks every account by its first actual reset, including shared API budgets and backend windows', () => {
+  const now = Date.now();
+  const hour = 3600000;
+  const list = resetCalendar([
+    { name: 'balance', type: 'apikey', backend: 'api.deepseek.com', quota: { backend: { label: 'Balance', text: '$5' } } },
+    { name: 'key', type: 'apikey', quota: { tokensLimit: 10, tokensRemaining: 6, requestsLimit: 10, requestsRemaining: 9, resetsAt: new Date(now + hour).toISOString() }, credit: { cycleEnd: now + 4 * hour, usedFraction: 0.5 } },
+    { name: 'plan', backend: 'api.z.ai', quota: { backend: { windows: { weekly: { utilization: 0.3, resetAt: now + 3 * hour } } } } },
+    { name: 'off', disabled: true, quota: { unified5hReset: now + 2 * hour }, usage: { totalRequests: 0 } },
+    { name: 'chat', provider: 'codex', quota: { unified5h: 0.9, unified5hReset: now + hour / 2, unified7d: 0.2, unified7dReset: now + 2 * hour } },
+    { name: 'model', quota: { unified5h: 1, unified5hReset: now - 1, unified7dSonnet: 0.4, unified7dSonnetReset: now + hour / 4 } },
+  ], now, 0.8);
+  assert.deepEqual(list.map(x => x.account.name), ['model', 'chat', 'key', 'off', 'plan', 'balance']);
+  assert.equal(list[0].recent, now - 1);
+  assert.equal(list[0].peak, 0.4);
+  assert.equal(list[1].lowSoon, true);
+  assert.deepEqual(list[1].events.map(e => e.label), ['5-hour', '7-day']);
+  assert.deepEqual(list[2].events.map(e => e.label), ['Tokens / Requests', 'Credit cycle']);
+  assert.equal(list[3].unused, true);
+  assert.equal(list[4].peak, 0.3);
+  assert.equal(list[5].peak, null);
+  assert.equal(list[5].balance, 'Balance: $5');
+  assert.equal(list[5].events.length, 0);
+});
+
+test('Overview never falls back to cached backend percentages after all scheduled windows reset', async () => {
+  const now = Date.now();
+  const backend = { label: 'Plan', utilization: 1, text: '5h 100% · week 80%', windows: {
+    fiveHour: { utilization: 1, resetAt: now - 1 }, weekly: { utilization: 0.8, resetAt: now - 1 },
+  } };
+  const account = { name: 'plan', type: 'apikey', backend: 'api.z.ai', quota: { backend } };
+  assert.deepEqual(backendQuotaRows(backend, now), { rows: [], text: 'Reset · not read since' });
+  const page = bootPage({ hash: '#overview' });
+  await page.answer(200, { accounts: [account] });
+  assert.ok(page.findLast(e => e.textContent === 'Reset · not read since'));
+  assert.ok(!page.findLast(e => String(e.textContent).includes(backend.text)));
+  assert.ok(page.findLast(e => e.textContent === 'No reset time reported'));
+});
+
+test('Home shows Codex credits, numbered horizons and account history without requesting more data', async () => {
+  const now = Date.now();
+  const page = bootPage({ hash: '#overview' });
+  const quota = { unified5h: 0.9, unified5hReset: now + 1800000, unified7dReset: now + 2 * 86400000, resetCredits: { available: 2, seenAt: now } };
+  await page.answer(200, { accounts: [{ name: 'chat', type: 'oauth', provider: 'codex', quota }] });
+  assert.ok(page.findLast(e => e.className === 'pin codex' && e.textContent === '1'));
+  assert.ok(page.findLast(e => e.className === 'ring' && e.textContent === '90%'));
+  assert.ok(page.findLast(e => e.textContent === 'Low quota · Reset soon'));
+  assert.ok(page.findLast(e => e.textContent === '2 reset credits'));
+  await page.answerTo('/teamclaude/insights?range=7d', 200, {
+    unit: 'day', buckets: [now - 86400000, now].map(t => new Date(t).toISOString().slice(0, 10)),
+    since: now - 86400000, accounts: [{ provider: 'codex', account: 'chat', tokens: 10, values: [3, 7] }],
+    cost: { total: 2, values: [1, 1] },
+  });
+  assert.ok(page.findLast(e => e.textContent === '10 tokens · 7d'));
+  assert.ok(page.findLast(e => e.textContent === '$2.00 estimated API cost'));
+  assert.deepEqual(page.requests.map(r => r.url), ['/teamclaude/logs?after=0']);
 });

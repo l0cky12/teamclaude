@@ -521,13 +521,17 @@ A sidebar page goes back to the tab last open in it. A red count on a tab (Probl
 
 The [status guide](dashboard-status-audit.md) lists each reading and its source. **Settings → T3 Code** shows the current MCP mode when available, pacing and active conversations. It describes the control routes and read tools that an authorized agent can use. It cannot tell whether T3 Code is connected.
 
-Overview compares enabled Claude and Codex sign-ins. Each bar shows the highest reported use for that window. The counts tell you how many accounts have a reading. The two peaks can belong to different accounts. A passed reset leaves the reading unknown until a new one arrives. **No limit** means that window does not apply. Accounts → Limits shows how much remains.
+Next resets lists every account in order of its next reported reset. Accounts without a time come last. The numbers on both timelines refer to the same rows. A ring shows the highest percentage used across that account’s current limits. Each bar shows one limit. Times use your browser’s clock. A low window that resets within an hour gets a warning. A recent reset stays marked for 30 minutes if the page saw its time. No recorded use means this proxy has counted no requests for the account.
 
-![Overview with demo accounts](../screenshots/dashboard-overview.png)
+The small lines show daily token counts for the past seven days. The cost line estimates what recorded traffic would have cost at API rates. Both include today so far. Choose the 24-hour range in Insights for a heatmap of recorded requests per hour.
 
-Overview shows the next reported reset and its local time. The account health bars show the percentage **used**. The five-hour filter picks accounts with at least 80% used by default. Change that level in Settings. Missing readings stay unknown.
+Highest use by subscription compares enabled Claude and Codex sign-ins. Each bar shows the highest reported use for that window. The counts tell you how many accounts have a reading. The two peaks can belong to different accounts. A passed reset leaves the reading unknown until a new one arrives. **No limit** means that window does not apply. Accounts → Limits shows how much remains.
 
-API keys show token and request budgets when reported. Where a backend reports its own balance or plan instead, account health shows that reading. Both share one reset time and neither counts toward the five-hour warning.
+![Overview with demo accounts](https://raw.githubusercontent.com/l0cky12/teamclaude/pr-assets/screenshots/dashboard-overhaul-hermes/dashboard-overview.png)
+
+The account health bars show the percentage **used**. The five-hour filter picks accounts with at least 80% used by default. Change that level in Settings. Missing readings stay unknown.
+
+API keys show token and request budgets when reported. Where a backend reports its own balance or plan instead, account health shows that reading. Token and request budgets on a key share one reset time. Neither counts toward the five-hour warning.
 
 The three bars count accounts expected back in the next 24 hours, 24 to 48 hours and 48 to 72 hours. An account counts once, after its last blocking shared window and any known cooldown. Disabled accounts, sign-in failures and accounts with no reliable return time do not count. A model reset can appear in Next resets without bringing back a whole account. These are estimates based on the current readings.
 

@@ -155,6 +155,55 @@ export function resetPlan(status, now, warning) {
   return { days: days, unknown: unknown, low: low, near: near, enabled: enabled, rows: rows, resets: resets };
 }
 
+/**
+ * The calendar includes disabled accounts and independent model limits. A
+ * scheduled reset says nothing about when routing can use the account again.
+ * @param {any[]} accounts
+ * @param {number} now
+ * @param {number} warning
+ */
+export function resetCalendar(accounts, now, warning) {
+  return accounts.map(a => {
+    const q = a.quota || {};
+    const meters = [];
+    if ((!a.backend && a.type !== 'apikey') || statesWindows(q) || q.unified5hReset || q.unified7dReset) {
+      if (showSessionRow(q)) meters.push(quotaMeter('5-hour', q.unified5h, q.unified5hReset));
+      if (showWeeklyRow(q)) meters.push(quotaMeter(q.planPeriod === 'monthly' ? 'Monthly' : '7-day', q.unified7d, q.unified7dReset));
+    }
+    for (const m of scopedWeeklyRows(q)) meters.push(quotaMeter(m.label + ' weekly', m.utilization, m.resetAt));
+    if (q.tokensLimit > 0) meters.push(quotaMeter('Tokens', sharedUsage(q, 'tokens'), q.resetsAt));
+    if (q.requestsLimit > 0) meters.push(quotaMeter('Requests', sharedUsage(q, 'requests'), q.resetsAt));
+    if (q.resetsAt && !(q.tokensLimit > 0 || q.requestsLimit > 0)) meters.push(quotaMeter('API limit', null, q.resetsAt));
+    if (a.credit) meters.push(quotaMeter('Credit cycle', a.credit.usedFraction, a.credit.cycleEnd));
+    const backend = backendQuotaRows(q.backend, now);
+    for (const m of backend.rows) meters.push(quotaMeter(m.label, m.utilization, m.resetAt));
+
+    const times = new Map();
+    let recent = 0;
+    let peak = null;
+    let lowSoon = false;
+    for (const m of meters) {
+      const at = parseTs(m.resetAt);
+      if (at <= now) {
+        if (now - at < 30 * 60000) recent = Math.max(recent, at);
+        m.used = null;
+        continue;
+      }
+      if (Number.isFinite(at)) {
+        if (!times.has(at)) times.set(at, []);
+        times.get(at).push(m.label);
+      }
+      if (m.used == null) continue;
+      peak = Math.max(peak || 0, m.used);
+      if (m.used >= warning && at - now <= 3600000) lowSoon = true;
+    }
+    const events = [...times].map(([at, labels]) => ({ at, label: labels.join(' / ') })).sort((x, y) => x.at - y.at);
+    const next = events[0]?.at ?? Infinity;
+    const unused = a.usage?.totalRequests === 0 && !a.usage.lastUsed;
+    return { account: a, meters, events, next, recent, peak, lowSoon, unused, balance: backend.text };
+  }).sort((a, b) => a.next - b.next);
+}
+
 export function renderDashboardHtml() {
   return PAGE;
 }
@@ -521,6 +570,7 @@ export function backendQuotaRows(backend, now) {
   // The aggregate was measured with these windows: once they expire it must
   // not turn back into a timeless reading that keeps the account hidden.
   if (!Object.keys(w).length && b.utilization != null) rows.push({ label: b.label || 'Quota', utilization: b.utilization, resetAt: null });
+  if (!rows.length && Object.keys(w).length) return { rows: rows, text: WINDOW_RESET_TEXT };
   return { rows: rows, text: !rows.length && b.text ? (b.label || 'Quota') + ': ' + b.text : null };
 }
 
@@ -2398,7 +2448,7 @@ export function groupLabel(group) {
   /** @type {Record<string, string>} */
   var known = {
     'api.deepseek.com': 'DeepSeek', 'api.z.ai': 'z.ai', 'open.bigmodel.cn': 'GLM',
-    'api.nano-gpt.com': 'NanoGPT', 'api.kimi.com': 'Kimi', 'api.kimi.ai': 'Kimi',
+    'api.nano-gpt.com': 'NanoGPT', 'api.kimi.com': 'Kimi', 'api.kimi.ai': 'Kimi', 'openrouter.ai': 'OpenRouter', 'api.moonshot.ai': 'Moonshot',
   };
   return Object.prototype.hasOwnProperty.call(known, host) ? known[host] : (host || 'Backend');
 }
@@ -4712,7 +4762,7 @@ export const WINDOW_RESET_TEXT = 'Reset · not read since';
 export const REDEEM_UNCERTAIN_TEXT = 'no answer to the reset; it may still have gone through. Refresh quota to check before trying again.';
 
 const SHARED_HELPERS = [
-  subscriptionStatus, displayText,
+  subscriptionStatus, displayText, resetCalendar,
   scopedWeeklyRows, withSeenAt, accountTokens, modelLabel, recentModelLabels, providerLabel, thresholdBadgeText, accountBadges, sessionRows, sessionPinsText, filterSessionRows, sortRows, uniqSorted,
   switchRequest, switchOutcome, accountControlRequest, accountControlOutcome, thresholdRequest, thresholdPercentText, thresholdOutcome, routeRows, refusedUpstream, problems, usageFor,
   probeIntervalOptions, probeIntervalRequest, probeIntervalOutcome, instanceNameRequest, instanceNameOutcome, instanceAddressRequest, instanceAddressOutcome, linkSelfWithAddress, selfInstanceLabel, updateRequest, updateRowView, updateOutcome,
@@ -5918,6 +5968,70 @@ const PAGE = `<!doctype html>
   @media(prefers-reduced-motion:reduce) {
     *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important }
   }
+  .agenda { background:var(--panel); border:1px solid var(--line); border-radius:16px; overflow:hidden; font-size:13px; min-width:0 }
+  .agenda .deskhead { padding:18px 22px 0; margin-bottom:10px; color:var(--dim) }
+  .agenda .deskhead h2 { font-size:20px }
+  #hmHeadline { overflow-wrap:anywhere }
+  .agenda .claude { --ink:var(--claude) }
+  .agenda .codex { --ink:var(--codex) }
+  .agenda .grok { --ink:var(--grok) }
+  .agenda .deepseek { --ink:light-dark(#2457c3,#90baff) }
+  .agenda .zai { --ink:light-dark(#7540ad,#d9a6ff) }
+  .agenda .nano { --ink:light-dark(#a32968,#ff9acd) }
+  .agenda .router { --ink:light-dark(#156270,#5fddec) }
+  .agenda .kimi { --ink:light-dark(#625800,#e4ce52) }
+  .agenda .moon { --ink:light-dark(#3f6410,#b8df85) }
+  #horizons { background:linear-gradient(112deg,color-mix(in srgb,var(--accent) 9%,var(--panel)),color-mix(in srgb,var(--backend) 6%,var(--panel))); margin:0 20px 6px; padding:16px 26px 12px 16px; border-radius:12px; display:grid; gap:12px; --ink:var(--backend) }
+  .lane { display:grid; grid-template-columns:78px 1fr; align-items:end; gap:4px 12px }
+  .lane b { padding-bottom:5px }
+  .rail { position:relative; background:linear-gradient(to top,transparent 10px,var(--line2) 10px 13px,transparent 13px) }
+  .noMarks { background:var(--panel); padding:4px 8px; border-radius:6px; position:absolute; left:10% }
+  .ticks { display:flex; justify-content:space-between; grid-column:2; color:var(--dim); font-size:12px; margin:0 -9px }
+  .pin,.ordinal { display:grid; place-items:center; width:24px; height:24px; border-radius:50%; background:var(--ink); color:var(--onSolid); font-size:12px; font-weight:700; flex:none }
+  .pin { position:absolute; transform:translateX(-50%); box-shadow:0 0 0 2px var(--panel); cursor:help }
+  .resetAccount { --ink:var(--backend); border-bottom:1px solid var(--line); display:grid; grid-template-columns:minmax(145px,1fr) minmax(175px,1.15fr) minmax(345px,2.8fr) minmax(102px,.8fr); align-items:center; padding:12px 22px; gap:18px; overflow-wrap:anywhere }
+  .resetWho,.slots { display:flex; align-items:center; gap:12px }
+  .resetWho b,.resetWhen b,#costWeek b { font-size:15px; letter-spacing:-.015em }
+  .agenda small { display:block; font-size:12px; color:var(--dim); line-height:1.4; margin-top:3px }
+  .resetWho small:first-of-type { color:var(--ink); font-weight:600 }
+  .flag { display:block; width:fit-content; max-width:100%; margin-top:4px; border-radius:6px; font-size:12px; padding:3px 6px; font-weight:600; background:color-mix(in srgb,currentColor 9%,transparent) }
+  .flag.low { color:var(--warn) } .flag.empty { color:var(--bad) } .flag.soon { color:var(--accent) } .flag.fine { color:var(--ok) }
+  .ring { width:52px; height:52px; position:relative; display:grid; place-items:center; flex:none; font-size:12px; font-weight:700 }
+  .ring svg { position:absolute; inset:0; width:100%; height:100% }
+  .windowBars { flex:1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr)); gap:12px; font-size:13px }
+  .slot .trackUsed { margin:6px 0; height:7px }
+  .slot .trackUsed i { background:var(--ink) }
+  .weekTrend { min-width:0; text-align:right }
+  .weekTrend svg,.costPlot svg { display:block; width:100% }
+  #costWeek:not(:empty) { padding:16px 22px; display:grid; grid-template-columns:1fr 3fr; align-items:center; gap:20px }
+  .costLabels { display:flex; justify-content:space-between; gap:5px }
+  .hourMap { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:5px }
+  .hourCell { text-align:center; display:grid; gap:4px; padding:7px 0; border-radius:6px; background:var(--panel2); overflow-wrap:anywhere }
+  @media(max-width:1160px) {
+    .resetAccount { grid-template-columns:1fr 1fr 2fr; gap:10px }
+    .weekTrend { grid-column:1/3; display:flex; gap:10px; align-items:center; text-align:left }
+    .weekTrend svg { width:110px; height:26px }
+    .slots { grid-column:3; grid-row:1/3 }
+    .hourMap { grid-template-columns:repeat(6,minmax(0,1fr)) }
+  }
+  @media(max-width:760px) {
+    .agenda .deskhead { padding:14px 14px 0; gap:5px }
+    #horizons { margin:0 10px; padding:12px 19px 10px 8px }
+    .lane { grid-template-columns:57px 1fr; font-size:12px }
+    .resetAccount { grid-template-columns:1fr 1.2fr; padding:14px; gap:10px }
+    .resetWho { gap:6px }
+    .slots { grid-column:1/-1; grid-row:auto; gap:8px }
+    .windowBars { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; font-size:12px }
+    .windowBars>:only-child { grid-column:1/-1 }
+    .ring { width:45px; height:45px; font-size:11px }
+    #costWeek:not(:empty) { grid-template-columns:1fr; padding:14px }
+    .costLabels small:nth-child(even) { display:none }
+  }
+  @media print {
+    .pin,.ordinal { border:1px solid currentColor; color:black }
+    .agenda { overflow:visible }
+    .resetAccount { break-inside:avoid }
+  }
 </style>
 <script>
 (function () {
@@ -5993,6 +6107,12 @@ const PAGE = `<!doctype html>
         <p><b id="hmAlertTitle"></b> <span id="hmAlertText"></span></p>
         <button id="hmAlertBtn" class="hmbtn" type="button"></button>
       </div>
+      <section class="agenda" aria-labelledby="agendaTitle">
+        <div class="deskhead"><h2 id="agendaTitle">Next resets</h2><span>Local time · Numbers match the accounts below</span></div>
+        <div id="horizons"></div>
+        <div id="schedule"></div>
+        <div id="costWeek"></div>
+      </section>
       <section aria-labelledby="plansTitle" class="plans">
         <div class="deskhead"><h2 id="plansTitle">Highest use by subscription</h2><a href="#accounts">Manage sign-ins</a></div>
         <div class="planGrid">
@@ -6007,7 +6127,7 @@ const PAGE = `<!doctype html>
           <p id="returnHint"></p>
         </section>
         <section class="upcoming">
-          <div class="deskhead"><h2>Next resets</h2><a href="#quota">All limits ↗</a></div>
+          <div class="deskhead"><h2>Next four windows</h2><a href="#quota">All limits ↗</a></div>
           <div id="resetList"></div>
         </section>
       </div>
@@ -8791,9 +8911,191 @@ ${SHARED_HELPERS}
     byId('agentPacing').textContent = s.pacing == null ? 'Pacing unknown' : s.pacing ? 'Pacing on' : 'Pacing off';
   }
 
+  // The same number identifies a row and its marks, even in monochrome.
+  function providerInk(a) {
+    var host = a.backend;
+    if (!host) return providerTone(accountGroup(a));
+    return ({ DeepSeek: 'deepseek', 'z.ai': 'zai', GLM: 'zai', NanoGPT: 'nano', OpenRouter: 'router', Kimi: 'kimi', Moonshot: 'moon' })[groupLabel(accountGroup(a))] || 'backend';
+  }
+
+  function calendarTime(at) {
+    return new Date(at).toLocaleString([], { weekday:'short', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' });
+  }
+
+  function drawHorizons(rows, now) {
+    var box = byId('horizons');
+    box.textContent = '';
+    box.setAttribute('aria-hidden', 'true');
+    [24, 168].forEach(function (hours) {
+      var lane = el('div', 'lane');
+      lane.appendChild(el('b', '', hours === 24 ? '24 hours' : '7 days'));
+      var rail = el('div', 'rail');
+      lane.appendChild(rail);
+      box.appendChild(lane);
+      var marks = [];
+      rows.forEach(function (row, i) {
+        row.events.forEach(function (event) {
+          var position = (event.at - now) / (hours * 3600000);
+          if (position <= 1) marks.push({ row:row, index:i, position:position, event:event });
+        });
+      });
+      // Keep simultaneous resets at their true position and stack collisions.
+      var ends = [];
+      var gap = 28 / (Number(rail.clientWidth) || 740);
+      marks.sort(function (a, b) { return a.position - b.position; }).forEach(function (m) {
+        var level = 0;
+        while (ends[level] > m.position) level++;
+        ends[level] = m.position + gap;
+        var pin = el('span', 'pin ' + providerInk(m.row.account), String(m.index + 1));
+        pin.style.left = (100 * m.position) + '%';
+        pin.style.bottom = (level * 25) + 'px';
+        pin.title = displayText(m.row.account.name + ' · ' + m.event.label + ' · ' + calendarTime(m.event.at));
+        rail.appendChild(pin);
+      });
+      rail.style.height = Math.max(1, ends.length) * 25 + 'px';
+      if (!marks.length) rail.appendChild(el('span', 'noMarks', 'No resets scheduled'));
+      var ticks = el('div', 'ticks');
+      (hours === 24 ? ['Now', '6h', '12h', '18h', '24h'] : ['Now', '1d', '2d', '3d', '4d', '5d', '6d', '7d']).forEach(function (label) {
+        ticks.appendChild(el('span', '', label));
+      });
+      lane.appendChild(ticks);
+    });
+  }
+
+  function usageRing(fraction) {
+    var ring = el('div', 'ring', pctText(fraction));
+    ring.setAttribute('aria-hidden', 'true');
+    var svg = svgEl('svg', { viewBox:'0 0 48 48' }, ring);
+    svgEl('circle', { cx:24, cy:24, r:20, fill:'none', stroke:'var(--track)', 'stroke-width':5 }, svg);
+    svgEl('circle', { cx:24, cy:24, r:20, fill:'none', stroke:'var(--ink)', 'stroke-width':5,
+      pathLength:100, 'stroke-dasharray': (fraction * 100) + ' 100', transform:'rotate(-90 24 24)' }, svg);
+    return ring;
+  }
+
+  function calendarMeter(m, now) {
+    var box = el('div', 'slot');
+    var at = parseTs(m.resetAt);
+    box.appendChild(el('span', '', m.label + (m.used == null ? ' · Unread' : ' · ' + pctText(m.used) + ' used')));
+    if (m.used != null) box.appendChild(track(m.used, ''));
+    var timing = at > now ? fmtUntil((at - now) / 1000) + ' · ' + fmtClock(at)
+      : at <= now ? 'Reset passed · awaiting reading' : 'No reset time reported';
+    var stamp = el('small', '', timing);
+    if (at > now) stamp.title = calendarTime(at);
+    box.appendChild(stamp);
+    return box;
+  }
+
+  // Keep the preceding schedule for half an hour after a reset. The proxy
+  // clears expired windows before it sends the next snapshot.
+  var lastWindows = new Map();
+  function renderCalendar(s, now) {
+    var rows = resetCalendar(s.accounts || [], now, warningPercent / 100);
+    drawHorizons(rows, now);
+    var box = byId('schedule');
+    box.textContent = '';
+    if (!rows.length) box.appendChild(el('p', 'guide', 'No accounts yet. Add a sign-in under Accounts to see reset times.'));
+    var history = hmIns.data;
+    var from = history ? recordedFrom(history) : 0;
+    var windows = new Map();
+    rows.forEach(function (r, i) {
+      var a = r.account;
+      var key = accountGroup(a) + '/' + a.name;
+      var prior = lastWindows.get(key);
+      if (prior) prior.forEach(function (at) {
+        if (at <= now && now - at < 1800000) r.recent = Math.max(r.recent, at);
+      });
+      windows.set(key, r.events.map(function (e) { return e.at; }).concat(r.recent));
+      var row = el('div', 'resetAccount ' + providerInk(a));
+      box.appendChild(row);
+      var who = el('div', 'resetWho');
+      who.appendChild(el('span', 'ordinal', String(i + 1)));
+      var identity = el('div');
+      identity.appendChild(el('b', '', a.name));
+      identity.appendChild(el('small', '', (a.provider === 'codex' && !a.backend && a.type !== 'apikey' ? 'ChatGPT / Codex' : groupLabel(accountGroup(a))) + (a.type === 'apikey' ? ' · API key' : a.plan ? ' · ' + a.plan : '')));
+      if (a.provider === 'codex' && a.type !== 'apikey' && !a.backend) {
+        var n = codexResetsLeft(a, now);
+        identity.appendChild(el('small', '', n == null ? 'Credits unknown' : n + ' reset credit' + (n === 1 ? '' : 's')));
+      }
+      who.appendChild(identity);
+      row.appendChild(who);
+      var next = el('div', 'resetWhen');
+      var event = r.events[0];
+      next.appendChild(el('b', '', event ? 'Resets in ' + fmtUntil((r.next - now) / 1000) : 'No reset time reported'));
+      if (event) next.appendChild(el('small', '', event.label + ' · ' + fmtClock(r.next)));
+      var soon = r.next - now <= 3600000;
+      var state = r.peak == null ? '' : r.peak === 1 ? 'Exhausted' : r.peak >= warningPercent / 100 ? 'Low quota' : 'Within quota';
+      var tone = r.peak === 1 ? 'empty' : r.peak >= warningPercent / 100 ? 'low' : soon ? 'soon' : 'fine';
+      if (soon && (r.lowSoon || r.peak == null || r.peak < warningPercent / 100)) state = [state, 'Reset soon'].filter(Boolean).join(' · ');
+      var flags = [a.disabled && 'Disabled', state, r.recent && 'Reset time passed at ' + fmtClock(r.recent), r.unused && 'No recorded use'].filter(Boolean);
+      if (flags.length) next.appendChild(el('span', 'flag ' + tone, flags.join(' · ')));
+      row.appendChild(next);
+      var meters = el('div', 'slots');
+      row.appendChild(meters);
+      if (r.peak != null) {
+        var gauge = usageRing(r.peak);
+        gauge.title = 'Highest use across current limits';
+        meters.appendChild(gauge);
+      }
+      var bars = el('div', 'windowBars');
+      r.meters.forEach(function (m) { bars.appendChild(calendarMeter(m, now)); });
+      if (r.balance || !r.meters.length) bars.appendChild(el('span', '', r.balance || 'No quota reading'));
+      meters.appendChild(bars);
+      var trend = el('div', 'weekTrend');
+      row.appendChild(trend);
+      var series = history && (history.accounts || []).find(function (x) { return x.account === a.name && x.provider === accountGroup(a); });
+      if (series && series.tokens > 0 && series.values) {
+        kpiSpark(trend, history, series.values, 'var(--ink)', from);
+        trend.appendChild(el('small', '', fmtTokens(series.tokens) + ' tokens · 7d'));
+        trend.title = series.values.slice(from).map(function (v, j) { return history.buckets[from+j] + ' · ' + fmtTokens(v); }).join(' / ');
+      } else trend.appendChild(el('small', '', history ? 'No usage in 7d' : hmIns.failed ? 'History unavailable' : 'Loading usage…'));
+    });
+    lastWindows = windows;
+    var cost = byId('costWeek');
+    cost.textContent = '';
+    var values = history && insightsTotals(history, 'cost');
+    if (values && history.cost.total > 0) {
+      var label = el('div');
+      label.appendChild(el('b', '', fmtUsd(history.cost.total) + ' estimated API cost'));
+      label.appendChild(el('small', '', 'Last 7 days · Today so far' + (history.cost.unpricedTokens ? ' · Some tokens unpriced' : '')));
+      cost.appendChild(label);
+      var plot = el('div', 'costPlot');
+      cost.appendChild(plot);
+      kpiSpark(plot, history, values, 'var(--backend)', from);
+      var dates = el('div', 'costLabels');
+      values.forEach(function (v, i) {
+        dates.appendChild(el('small', '', insightsBucketLabel(history.buckets[i], history.unit, false) + ' · ' + (i < from ? 'Unread' : fmtUsd(v))));
+      });
+      plot.appendChild(dates);
+    }
+    return rows[0] && rows[0].events[0] ? rows[0] : null;
+  }
+
+  function drawHours(body, d, from) {
+    if (!Array.isArray(d.requests) || !d.requests.length) return;
+    var peak = Math.max.apply(null, d.requests);
+    var card = el('section', 'plans');
+    var head = el('div', 'deskhead');
+    head.appendChild(el('h2', '', 'Requests by hour'));
+    head.appendChild(el('span', 'hint', 'Local time · Last hour in progress'));
+    card.appendChild(head);
+    var hours = el('div', 'hourMap');
+    d.requests.forEach(function (n, i) {
+      var cell = el('div', 'hourCell');
+      var known = i >= from;
+      if (known && peak) cell.style.background = 'color-mix(in srgb, var(--accent) ' + Math.round(35 * n / peak) + '%, var(--panel2))';
+      cell.appendChild(el('small', '', insightsBucketLabel(d.buckets[i], 'hour', false).replace(/:00$/, 'h')));
+      cell.appendChild(el('b', '', known ? String(n) : 'N/A'));
+      cell.title = calendarTime(d.buckets[i]) + ' · ' + (known ? n + ' requests' : 'Before recording');
+      hours.appendChild(cell);
+    });
+    card.appendChild(hours);
+    body.appendChild(card);
+  }
+
   function renderHome(s, plan) {
     var now = Date.now();
     if (!plan) plan = resetPlan(s, now, warningPercent / 100);
+    var earliest = renderCalendar(s, now);
     renderSubscriptions(s, now);
     renderReturns(plan);
     var groups = homeGroups(s, now);
@@ -8802,7 +9104,7 @@ ${SHARED_HELPERS}
     var sc = trafficScale(buckets);
     var span = homeSpan(buckets ? buckets.length * bucketMs : 0);
     var headline = homeHeadline(s, groups, sc.rate, now);
-    byId('hmHeadline').textContent = plan.resets.length ? 'Next reset in ' + fmtUntil((plan.resets[0].at - now) / 1000)
+    byId('hmHeadline').textContent = earliest ? 'Next reset in ' + fmtUntil((earliest.next - now) / 1000) + ' · ' + displayText(earliest.account.name)
       : plan.near ? 'Quota overview' : displayText(headline);
     renderHomeMeta();
     renderHomeAlert(homeAlert(s, callerCan(s.caller, '/teamclaude/login/start')));
@@ -9157,11 +9459,15 @@ ${SHARED_HELPERS}
     fetchInsights('7d', 'local')
       .then(function (res) { return res.ok ? res.json() : null; })
       .then(function (d) {
-        if (d) hmIns.data = d;
+        hmIns.failed = !d;
+        hmIns.data = d;
         if (d && currentPage === 'overview' && lastStatus) renderHome(lastStatus);
       })
-      .catch(function () { /* the card leaves the estimate out */ })
-      .finally(function () { hmIns.inFlight = false; });
+      .catch(function () { hmIns.failed = true; hmIns.data = null; })
+      .finally(function () {
+        hmIns.inFlight = false;
+        if (hmIns.failed && currentPage === 'overview' && lastStatus) renderHome(lastStatus);
+      });
   }
 
 
@@ -10460,6 +10766,7 @@ ${SHARED_HELPERS}
 
     // The four figures, then the chosen one over time beside where it went.
     kpiTiles(body, d, metric);
+    if (hourly) drawHours(body, d, from);
     var main = el('div', 'insmain');
     body.appendChild(main);
     var splitKey = insightsSplit();
