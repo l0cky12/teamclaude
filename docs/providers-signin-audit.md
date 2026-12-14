@@ -55,7 +55,7 @@ ACP registry.
 | Kimi | Three things: the Moonshot pay-as-you-go API, the Kimi Code subscription API, and the Kimi Code CLI | A twice, and C |
 | GLM (z.ai) | Model API with an Anthropic-format endpoint. A third-party `glm-acp-agent` also exists | A, and C |
 | OpenRouter | Model router with an Anthropic-format endpoint | A |
-| Agoragentic | Identified. It is an agent marketplace and task router (agoragentic.com), not a model provider. It has no chat-completion or Messages endpoint. It is in the ACP registry as `agoragentic-mcp --acp`. Its own docs said paid routes were frozen on the day of this audit | C only |
+| Agoragentic | The December 13 registry snapshot suggested kind C. The pinned 1.3.0 package lacks `session/new`, and the [current adapter](https://github.com/Agoragentic/agoragentic-integrations/tree/main/acp) supports local protocol tests only. | Unavailable. See [current status](providers.md#names-that-needed-checking). |
 
 Others worth having, from the same sources: NanoGPT, MiniMax, Alibaba Model
 Studio, Fireworks, Novita, SiliconFlow, Ollama and LM Studio as kind A, and
