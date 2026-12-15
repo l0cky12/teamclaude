@@ -53,8 +53,17 @@ export function readingMatches(account, reading) {
     && account.accountUuid === reading.accountUuid && account.orgUuid === reading.orgUuid;
 }
 
-/** @param {unknown} b  a usage bucket: null, or an object with a finite utilization */
-const isBucket = (b) => b == null || (typeof b === 'object' && Number.isFinite(/** @type {any} */ (b).utilization));
+/**
+ * Whether this is a usage bucket: null, or an object whose utilization is a
+ * finite number or null. A null one is a partial reading, such as a window
+ * named with its reset but no figure, which applyUsageData handles.
+ * @param {unknown} b
+ */
+const isBucket = (b) => b == null || (typeof b === 'object' && !Array.isArray(b)
+  && (/** @type {any} */ (b).utilization === null || Number.isFinite(/** @type {any} */ (b).utilization)));
+
+/** @param {any} b */
+const hasFigure = (b) => b != null && Number.isFinite(b.utilization);
 
 /**
  * The usage object with only the keys a usage read produces, or null when it
@@ -67,7 +76,7 @@ function parseUsage(usage) {
   if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null;
   const u = /** @type {Record<string, any>} */ (usage);
   if (!isBucket(u.fiveHour) || !isBucket(u.sevenDay)) return null;
-  if (u.fiveHour == null && u.sevenDay == null) return null;
+  if (!hasFigure(u.fiveHour) && !hasFigure(u.sevenDay)) return null;
   /** @type {Record<string, any>} */
   const out = {};
   for (const key of USAGE_KEYS) if (key in u) out[key] = u[key];

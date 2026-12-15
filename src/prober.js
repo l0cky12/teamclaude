@@ -439,15 +439,14 @@ export class Prober {
     const peer = freshestReading(readings, account, { since: held?.readAt ?? 0, now });
     if (peer) {
       this._readings.set(account, { usage: peer.usage, readAt: peer.readAt, peer: peer.peer });
-      const q = account.quota || {};
-      const lastSeenAt = Math.max(q.unified5hSeenAt ?? 0, q.unified7dSeenAt ?? 0);
       // A peer clock a little ahead of ours dates the bars no later than now.
-      const appliedAt = Math.min(peer.readAt, now);
-      if (appliedAt > lastSeenAt) this.am.applyUsageData(account.index, peer.usage, appliedAt);
+      // applyUsageData keeps any bucket a header has moved on since.
+      this.am.applyUsageData(account.index, peer.usage, Math.min(peer.readAt, now));
     } else if (!held?.peer || now - held.readAt >= SHARED_READING_FRESH_MS) {
       return null;
     }
-    this._usageBackoff.delete(account);
+    // Any 429 backoff stays: it still dates this machine's next own read once
+    // the copy goes stale. _coveredByPeer hides it from status meanwhile.
     const finishedAt = Date.now();
     return this._recordAccount(account, {
       status: 'ok', error: null, from: peer?.peer ?? held?.peer,

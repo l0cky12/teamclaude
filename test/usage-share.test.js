@@ -7,6 +7,8 @@ import { AccountManager } from '../src/account-manager.js';
 import { Prober } from '../src/prober.js';
 import { createProxyServer } from '../src/server.js';
 import { peerRequest } from '../src/peers.js';
+import { scopedWeeklyRows } from '../src/dashboard.js';
+import { spendCapReached } from '../src/model.js';
 import { freshestReading, parseSharedReadings, readingMatches, readPeerUsage, PEER_READINGS_TTL_MS, SHARED_READING_FRESH_MS } from '../src/usage-share.js';
 
 const MIN = 60_000;
@@ -67,13 +69,16 @@ test('a peer reply keeps the well-formed rows and drops the rest', () => {
       { ...good, usage: {} },
       { ...good, usage: { fiveHour: { utilization: 'lots' }, sevenDay: null } },
       { ...good, usage: { ...usage(0.4), extra: 'dropped' } },
+      { ...good, usage: { fiveHour: { utilization: null, resetAt: 5 }, sevenDay: { utilization: 0.3, resetAt: 6 } } },
+      { ...good, usage: { fiveHour: { utilization: null, resetAt: 5 }, sevenDay: null } },
     ],
   }, now);
   assert.deepEqual(rows, [
     { accountUuid: UUID, orgUuid: ORG, readAt: now - MIN, usage: usage(0.4) },
     { accountUuid: UUID, orgUuid: ORG, readAt: now + 30_000, usage: usage(0.4) },
     { accountUuid: UUID, orgUuid: ORG, readAt: now - MIN, usage: usage(0.4) },
-  ], 'a clock slightly ahead keeps its time; far ahead, no org, no reading or a bad bucket is dropped; unknown keys are stripped');
+    { accountUuid: UUID, orgUuid: ORG, readAt: now - MIN, usage: { fiveHour: { utilization: null, resetAt: 5 }, sevenDay: { utilization: 0.3, resetAt: 6 } } },
+  ], 'a clock slightly ahead keeps its time; far ahead, no org, no figure at all or a bad bucket is dropped; unknown keys are stripped; a window named without its figure is kept');
   assert.deepEqual(parseSharedReadings({}, now), []);
   assert.deepEqual(parseSharedReadings(null, now), []);
 });
@@ -262,6 +267,72 @@ test('a linked reading older than a Fable header this proxy saw leaves that buck
   assert.equal(q.unified5h, 0.2, 'the session and weekly bars, older on this machine, take the reading');
   assert.equal(q.unified7dFable, 0.5, 'not overwritten by the older figure');
   assert.equal(q.unified7dSonnet, 0.3, 'not cleared by a payload older than it');
+});
+
+test('a linked reading older than our bars still brings its spend, and leaves the session window alone', async () => {
+  const { am, clock, peers, prober } = setup(() => usage(0.9));
+  const q = am.accounts[0].quota;
+  q.unified5h = 0.55;
+  q.unified5hSeenAt = clock.t - 5_000;
+  q.unified7d = 0.3;
+  q.unified7dSeenAt = clock.t - 5_000;
+  q.spend = { enabled: true, usedMinor: 1900, limitMinor: null, currency: 'USD', exponent: 2 };
+  const spend = { enabled: true, usedMinor: 2500, limitMinor: null, currency: 'USD', exponent: 2 };
+  // A weekly-only payload: applied as fresh it would say the session window is gone.
+  const older = { fiveHour: null, sevenDay: { utilization: 0.1, resetAt: 2 }, spend };
+  peers.readings = [{ ...shared(0, clock.t - 60_000), usage: older }];
+  await prober.probeAll();
+  assert.equal(q.unified5h, 0.55, 'the newer session reading is not cleared');
+  assert.equal(q.unified7d, 0.3, 'the newer weekly reading stands');
+  assert.deepEqual(q.spend, spend, 'no header carries spend, so the newest reading of it is this one');
+  assert.equal(spendCapReached(20, q.spend), true, 'a $20 cap now binds');
+});
+
+test('a linked reading older than a Fable header does not move the dashboard\'s Fable row back', async () => {
+  const { am, clock, peers, prober } = setup(() => usage(0.9));
+  const q = am.accounts[0].quota;
+  q.unified7dFable = 0.75;
+  q.unified7dFableSeenAt = clock.t - 5_000;
+  q.scopedWeekly = { fable: { utilization: 0.75, resetAt: 3 } };
+  const older = {
+    ...usage(0.2),
+    sevenDayFable: { utilization: 0.1, resetAt: 3 },
+    scopedWeekly: { fable: { utilization: 0.1, resetAt: 3 }, opus: { utilization: 0.4, resetAt: 4 } },
+    scopedWeeklyListed: true,
+  };
+  peers.readings = [{ ...shared(0.2, clock.t - 60_000), usage: older }];
+  await prober.probeAll();
+  const rows = Object.fromEntries(scopedWeeklyRows(q).map(r => [r.family, r.utilization]));
+  assert.deepEqual(rows, { fable: 0.75, opus: 0.4 }, 'the Fable row keeps the header figure; the other family takes the reading');
+});
+
+test('a linked reading does not cancel our own 429 backoff once the copy goes stale', async () => {
+  const { am, clock, calls, peers, prober, nextCycle, row } = setup(() => limited());
+  const account = am.accounts[0];
+  // Three refusals in a row: the backoff doubles to longer than a copy stays fresh.
+  for (let i = 0; i < 3; i++) {
+    await prober.probeAll();
+    if (i < 2) clock.t = /** @type {number} */ (prober.usageRetryAt(account));
+  }
+  assert.equal(calls.length, 3);
+  const until = /** @type {number} */ (prober.usageRetryAt(account));
+
+  nextCycle(1000);
+  const readAt = clock.t - 10_000;
+  peers.readings = [shared(0.4, readAt)];
+  await prober.probeAll();
+  assert.equal(row().retryAt, null, 'covered by hermes');
+
+  peers.readings = [];
+  clock.t = readAt + SHARED_READING_FRESH_MS;
+  assert.ok(clock.t < until, 'the copy ages out before our backoff does');
+  await prober.probeAll();
+  assert.equal(calls.length, 3, 'no read of our own before the backoff ends');
+  assert.equal(row().retryAt, until, 'and the wait shows again');
+
+  clock.t = until;
+  await prober.probeAll();
+  assert.equal(calls.length, 4);
 });
 
 test('a reading from a clock a little ahead is dated now and not taken twice', async () => {
