@@ -7300,15 +7300,22 @@ export class AccountManager {
    * Apply quota learned from the OAuth usage endpoint (the background probe).
    * Updates utilization/reset for the 5h, 7d, Sonnet-7d, and Fable-7d buckets WITHOUT
    * touching usage counters — a probe is not real client traffic.
+   *
+   * `readAt` is when the reading was taken upstream. It is now for the probe's
+   * own read, and earlier for one a linked machine shared (usage-share.js), so
+   * the page says how old the bars really are.
+   * @param {number} accountIndex
+   * @param {any} usage
+   * @param {number} [readAt]
    */
-  applyUsageData(accountIndex, usage) {
+  applyUsageData(accountIndex, usage, readAt = Date.now()) {
     const account = this.accounts[accountIndex];
     // A failed probe carries no readings. Treating one as data would let a
     // transient HTTP error clear a bucket below.
     if (!account || !usage || usage.error) return;
     const q = account.quota;
     const observed = new Set();
-    const now = Date.now();
+    const now = readAt;
 
     let fresh5h = false;
     if (usage.fiveHour) {
