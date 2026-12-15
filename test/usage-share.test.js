@@ -1,7 +1,7 @@
 // Linked machines share Claude usage readings (#100, #101, usage-share.js). A
 // fake clock drives every wait and the upstream read is scripted; nothing
 // sleeps and nothing leaves the machine.
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { AccountManager } from '../src/account-manager.js';
 import { Prober } from '../src/prober.js';
@@ -19,7 +19,7 @@ function oauth(name, extra = {}) {
 
 const limited = () => ({ error: 'HTTP 429: Rate limited. Please try again later.', status: 429, retryAt: null });
 const usage = (u) => ({ fiveHour: { utilization: u, resetAt: 1 }, sevenDay: { utilization: u / 2, resetAt: 2 } });
-const shared = (u, readAt, extra = {}) => ({ accountUuid: UUID, orgUuid: ORG, orgName: null, readAt, usage: usage(u), peer: 'hermes', ...extra });
+const shared = (u, readAt, extra = {}) => ({ accountUuid: UUID, orgUuid: ORG, readAt, usage: usage(u), peer: 'hermes', ...extra });
 
 /**
  * A prober over one account whose upstream read is `answer` and whose linked
@@ -40,13 +40,12 @@ function setup(answer, account = oauth('a')) {
   return { am, clock, calls, peers, prober, nextCycle, row: () => prober.getStatus().accounts[0] };
 }
 
-test('a reading matches only the same account in the same organization', () => {
-  const r = { accountUuid: UUID, orgUuid: ORG, orgName: 'Acme' };
+test('a reading matches only the same account in the same organization, by uuid', () => {
+  const r = { accountUuid: UUID, orgUuid: ORG };
   assert.equal(readingMatches({ accountUuid: UUID, orgUuid: ORG }, r), true);
   assert.equal(readingMatches({ accountUuid: UUID, orgUuid: 'other' }, r), false);
   assert.equal(readingMatches({ accountUuid: 'other', orgUuid: ORG }, r), false);
-  assert.equal(readingMatches({ accountUuid: UUID, orgName: 'Acme' }, { ...r, orgUuid: null }), true);
-  assert.equal(readingMatches({ accountUuid: UUID, orgName: 'Other' }, { ...r, orgUuid: null }), false);
+  assert.equal(readingMatches({ accountUuid: UUID, orgName: 'Acme' }, r), false, 'an org name is not enough: two orgs can share one');
   assert.equal(readingMatches({ accountUuid: UUID }, r), false, 'an org that cannot be compared is no match');
   assert.equal(readingMatches({ orgUuid: ORG }, r), false);
 });
@@ -64,12 +63,17 @@ test('a peer reply keeps the well-formed rows and drops the rest', () => {
       { ...good, usage: [] },
       { ...good, usage: { error: 'HTTP 429' } },
       { ...good, readAt: now + 30_000 },
+      { ...good, orgUuid: undefined },
+      { ...good, usage: {} },
+      { ...good, usage: { fiveHour: { utilization: 'lots' }, sevenDay: null } },
+      { ...good, usage: { ...usage(0.4), extra: 'dropped' } },
     ],
   }, now);
   assert.deepEqual(rows, [
-    { accountUuid: UUID, orgUuid: ORG, orgName: null, readAt: now - MIN, usage: usage(0.4) },
-    { accountUuid: UUID, orgUuid: ORG, orgName: null, readAt: now, usage: usage(0.4) },
-  ], 'a clock slightly ahead is clamped to now; far ahead is dropped');
+    { accountUuid: UUID, orgUuid: ORG, readAt: now - MIN, usage: usage(0.4) },
+    { accountUuid: UUID, orgUuid: ORG, readAt: now + 30_000, usage: usage(0.4) },
+    { accountUuid: UUID, orgUuid: ORG, readAt: now - MIN, usage: usage(0.4) },
+  ], 'a clock slightly ahead keeps its time; far ahead, no org, no reading or a bad bucket is dropped; unknown keys are stripped');
   assert.deepEqual(parseSharedReadings({}, now), []);
   assert.deepEqual(parseSharedReadings(null, now), []);
 });
@@ -92,7 +96,19 @@ test('one linked machine down or refusing costs nothing from the others', async 
   };
   const got = await readPeerUsage(peers, { request: /** @type {any} */ (request), now: () => now });
   assert.deepEqual(asked.sort(), ['down usage-readings', 'garbled usage-readings', 'hermes usage-readings', 'old usage-readings']);
-  assert.deepEqual(got, [{ accountUuid: UUID, orgUuid: ORG, orgName: null, readAt: now - MIN, usage: usage(0.4), peer: 'hermes' }]);
+  assert.deepEqual(got, [{ accountUuid: UUID, orgUuid: ORG, readAt: now - MIN, usage: usage(0.4), peer: 'hermes' }]);
+});
+
+test('a linked machine that keeps the socket busy without answering is cut off at the wall-clock limit', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const request = () => new Promise(() => {});
+    const pending = readPeerUsage([{ name: 'slow', url: 'http://127.0.0.1:1', apiKey: 'k' }], { request: /** @type {any} */ (request), timeoutMs: 3000 });
+    mock.timers.tick(3000);
+    assert.deepEqual(await pending, []);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test('the freshest matching reading wins, and only one newer than ours and under the limit', () => {
@@ -128,6 +144,21 @@ test('an account waiting out a 429 takes a linked machine\'s fresh reading at on
   assert.equal(q.unified5h, 0.4);
   assert.equal(q.unified7d, 0.2);
   assert.equal(q.unified5hSeenAt, readAt, 'the bars are dated by when hermes read them, not now');
+});
+
+test('a Retry-After the usage endpoint sent is not shown while a linked reading covers the account', async () => {
+  const { clock, peers, prober, nextCycle, row } = setup((_, now) => ({ ...limited(), retryAt: now + 20 * MIN }));
+  await prober.probeAll();
+  assert.equal(typeof row().retryAt, 'number');
+
+  nextCycle(1000);
+  peers.readings = [shared(0.4, clock.t - 10_000)];
+  await prober.probeAll();
+  assert.equal(row().retryAt, null, 'covered by hermes, so not "Rate limited"');
+  assert.equal(typeof prober.usageRetryAt(prober.am.accounts[0]), 'number', 'the wait still holds back our own read');
+
+  clock.t += SHARED_READING_FRESH_MS;
+  assert.equal(typeof row().retryAt, 'number', 'once the copy ages out the wait shows again');
 });
 
 test('the card\'s Refresh quota button takes a linked machine\'s reading during a 429 wait', async () => {
@@ -218,6 +249,36 @@ test('a linked reading older than the account\'s own traffic does not move the b
   assert.equal(q.unified5hSeenAt, clock.t - 5_000);
 });
 
+test('a linked reading older than a Fable header this proxy saw leaves that bucket alone', async () => {
+  const { am, clock, peers, prober } = setup(() => usage(0.9));
+  const q = am.accounts[0].quota;
+  q.unified7dFable = 0.5;
+  q.unified7dFableSeenAt = clock.t - 5_000;
+  q.unified7dSonnet = 0.3;
+  q.unified7dSonnetSeenAt = clock.t - 5_000;
+  const older = { ...usage(0.2), sevenDayFable: { utilization: 0.1, resetAt: 3 }, scopedWeeklyListed: true };
+  peers.readings = [{ ...shared(0.2, clock.t - 60_000), usage: older }];
+  await prober.probeAll();
+  assert.equal(q.unified5h, 0.2, 'the session and weekly bars, older on this machine, take the reading');
+  assert.equal(q.unified7dFable, 0.5, 'not overwritten by the older figure');
+  assert.equal(q.unified7dSonnet, 0.3, 'not cleared by a payload older than it');
+});
+
+test('a reading from a clock a little ahead is dated now and not taken twice', async () => {
+  const { am, clock, peers, prober, nextCycle } = setup(() => usage(0.9));
+  const readAt = clock.t + 30_000;
+  peers.readings = [shared(0.4, readAt)];
+  await prober.probeAll();
+  const q = am.accounts[0].quota;
+  assert.equal(q.unified5hSeenAt, clock.t, 'the bars are never dated in the future');
+  assert.equal(prober.sharedReadings()[0].readAt, readAt, 'passed on with the time its source gave it');
+
+  q.unified5h = 0.6;
+  nextCycle(1000);
+  await prober.probeAll();
+  assert.equal(q.unified5h, 0.6, 'the same sample offered again is not applied again');
+});
+
 test('a reading of the same account in another organization is not used', async () => {
   const { am, clock, calls, peers, prober } = setup(() => usage(0.7));
   peers.readings = [shared(0.1, clock.t - 10_000, { orgUuid: 'another-org' })];
@@ -255,14 +316,16 @@ test('what a proxy publishes is the normalized reading and the ids, never a toke
   const { prober, clock } = setup(() => usage(0.5));
   await prober.probeAll();
   const out = prober.sharedReadings();
-  assert.deepEqual(out, [{ accountUuid: UUID, orgUuid: ORG, orgName: null, readAt: clock.t, usage: usage(0.5) }]);
+  assert.deepEqual(out, [{ accountUuid: UUID, orgUuid: ORG, readAt: clock.t, usage: usage(0.5) }]);
   assert.doesNotMatch(JSON.stringify(out), /t-a/);
 });
 
-test('an account without an accountUuid is not published, since no peer could match it', async () => {
-  const { prober } = setup(() => usage(0.5), oauth('a', { accountUuid: undefined }));
-  await prober.probeAll();
-  assert.deepEqual(prober.sharedReadings(), []);
+test('an account without an accountUuid or orgUuid is not published, since no peer could match it', async () => {
+  for (const missing of [{ accountUuid: undefined }, { orgUuid: undefined }]) {
+    const { prober } = setup(() => usage(0.5), oauth('a', missing));
+    await prober.probeAll();
+    assert.deepEqual(prober.sharedReadings(), []);
+  }
 });
 
 const listen = (s) => new Promise(r => s.listen(0, '127.0.0.1', () => r(s.address().port)));
@@ -296,6 +359,7 @@ test('the route answers the proxy key, and refuses a client key and no key', asy
     const get = (key) => fetch(`${hermes.url}/teamclaude/usage-readings`, { headers: key ? { 'x-api-key': key } : {} });
     const ok = await get(hermes.key);
     assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('cache-control'), 'no-store');
     const body = await ok.json();
     assert.equal(body.readings.length, 1);
     assert.equal(body.readings[0].accountUuid, UUID);

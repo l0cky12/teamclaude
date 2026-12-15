@@ -7372,6 +7372,9 @@ export class AccountManager {
     // has no reset, and keeping a stale one (copied from the shared weekly
     // bucket by the header path) both misdates the bar and misranks the account.
     for (const { key, label, usageKey } of FAMILY_WEEKLY_BUCKETS) {
+      // A linked machine's reading can predate a header this proxy saw since;
+      // the newer figure stands, and so does a bucket the older payload lacks.
+      if ((q[`${key}SeenAt`] ?? 0) > now) continue;
       const bucket = usage[usageKey];
       const wasSpent = q[key] != null && q[key] >= this.thresholdFor(key, account);
       if (bucket && bucket.utilization != null) {
@@ -7426,8 +7429,9 @@ export class AccountManager {
     // leaves the last reading alone, so its age is what says how much it is
     // still worth. Typed through CodexLearnedQuota, which declares the field
     // for both providers; the empty-quota shape does not seed it.
-    if (usage.resetCredits) {
-      /** @type {typeof q & CodexLearnedQuota} */ (q).resetCredits = { ...usage.resetCredits, seenAt: now };
+    const credits = /** @type {typeof q & CodexLearnedQuota} */ (q);
+    if (usage.resetCredits && !((credits.resetCredits?.seenAt ?? 0) > now)) {
+      credits.resetCredits = { ...usage.resetCredits, seenAt: now };
     }
 
     // Paid overage. Replaced wholesale like the buckets above, and announced

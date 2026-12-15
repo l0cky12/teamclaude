@@ -30,25 +30,48 @@ export const PEER_READINGS_TTL_MS = 15_000;
 const PEER_TIMEOUT_MS = 3_000;
 const MAX_CLOCK_SKEW_MS = 60_000;
 
+// The keys oauth.js normalizeUsagePayload returns. Anything else in a peer's
+// usage object is dropped before it reaches applyUsageData.
+const USAGE_KEYS = ['fiveHour', 'sevenDay', 'sevenDaySonnet', 'sevenDayFable', 'scopedWeekly', 'spend', 'scopedWeeklyListed', 'sessionListed', 'resetCredits'];
+
 /**
- * @typedef {{ accountUuid: string, orgUuid: string|null, orgName: string|null, readAt: number, usage: Record<string, any> }} SharedReading
+ * @typedef {{ accountUuid: string, orgUuid: string, readAt: number, usage: Record<string, any> }} SharedReading
  * @typedef {SharedReading & { peer: string }} PeerReading
  */
 
 /**
  * Whether a shared reading is of this account: the same Anthropic account in
- * the same organization. Stricter than identity.js sameIdentity, which treats
- * an unknown organization as a match: a reading applied to the wrong account
- * shows one account's usage on another, so an org that cannot be compared is
- * no match.
- * @param {{ accountUuid?: string|null, orgUuid?: string|null, orgName?: string|null }} account
- * @param {{ accountUuid: string, orgUuid: string|null, orgName: string|null }} reading
+ * the same organization, both named by uuid. Stricter than identity.js
+ * sameIdentity, which treats an unknown organization as a match, and than an
+ * org name, which two organizations can share: a reading applied to the wrong
+ * seat shows one seat's usage on another.
+ * @param {{ accountUuid?: string|null, orgUuid?: string|null }} account
+ * @param {{ accountUuid: string, orgUuid: string }} reading
  */
 export function readingMatches(account, reading) {
-  if (!account.accountUuid || account.accountUuid !== reading.accountUuid) return false;
-  if (account.orgUuid && reading.orgUuid) return account.orgUuid === reading.orgUuid;
-  if (account.orgName && reading.orgName) return account.orgName === reading.orgName;
-  return false;
+  return !!account.accountUuid && !!account.orgUuid
+    && account.accountUuid === reading.accountUuid && account.orgUuid === reading.orgUuid;
+}
+
+/** @param {unknown} b  a usage bucket: null, or an object with a finite utilization */
+const isBucket = (b) => b == null || (typeof b === 'object' && Number.isFinite(/** @type {any} */ (b).utilization));
+
+/**
+ * The usage object with only the keys a usage read produces, or null when it
+ * holds no session or weekly reading. An empty object would otherwise pass as
+ * a fresh reading and stop every machine from reading for itself.
+ * @param {unknown} usage
+ * @returns {Record<string, any>|null}
+ */
+function parseUsage(usage) {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null;
+  const u = /** @type {Record<string, any>} */ (usage);
+  if (!isBucket(u.fiveHour) || !isBucket(u.sevenDay)) return null;
+  if (u.fiveHour == null && u.sevenDay == null) return null;
+  /** @type {Record<string, any>} */
+  const out = {};
+  for (const key of USAGE_KEYS) if (key in u) out[key] = u[key];
+  return out;
 }
 
 /**
@@ -66,17 +89,14 @@ export function parseSharedReadings(body, now) {
   const out = [];
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
-    const { accountUuid, orgUuid, orgName, readAt, usage } = row;
-    if (typeof accountUuid !== 'string' || !accountUuid) continue;
+    const { accountUuid, orgUuid, readAt } = row;
+    if (typeof accountUuid !== 'string' || !accountUuid || typeof orgUuid !== 'string' || !orgUuid) continue;
     if (!Number.isFinite(readAt) || readAt > now + MAX_CLOCK_SKEW_MS) continue;
-    if (!usage || typeof usage !== 'object' || Array.isArray(usage) || 'error' in usage) continue;
-    out.push({
-      accountUuid,
-      orgUuid: typeof orgUuid === 'string' && orgUuid ? orgUuid : null,
-      orgName: typeof orgName === 'string' && orgName ? orgName : null,
-      readAt: Math.min(readAt, now),
-      usage,
-    });
+    const usage = parseUsage(row.usage);
+    if (!usage) continue;
+    // readAt is kept as the source wrote it, even a little ahead of our clock:
+    // rewriting it would make the next copy of the same sample look newer.
+    out.push({ accountUuid, orgUuid, readAt, usage });
   }
   return out;
 }
@@ -84,19 +104,26 @@ export function parseSharedReadings(body, now) {
 /**
  * Ask every linked machine for its readings, in parallel. A peer that is
  * down, slow, refuses the key or runs a version without the route adds
- * nothing; the rest still count.
+ * nothing; the rest still count. Each ask is cut off at timeoutMs of wall
+ * time: peerRequest's own timeout only fires on a silent socket, and a peer
+ * trickling bytes would otherwise hold up every probe cycle.
  * @param {import('./peers.js').Peer[]} peers
  * @param {{ request?: typeof peerRequest, timeoutMs?: number, now?: () => number }} [opts]
  * @returns {Promise<PeerReading[]>}
  */
 export async function readPeerUsage(peers, { request = peerRequest, timeoutMs = PEER_TIMEOUT_MS, now = Date.now } = {}) {
   const replies = await Promise.all(peers.map(async (peer) => {
+    /** @type {ReturnType<typeof setTimeout>|undefined} */
+    let timer;
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), timeoutMs); });
     try {
-      const { status, body } = await request(peer, 'usage-readings', { timeoutMs });
+      const { status, body } = await Promise.race([request(peer, 'usage-readings', { timeoutMs }), late]);
       if (status !== 200) return [];
       return parseSharedReadings(JSON.parse(body.toString('utf8')), now()).map(r => ({ ...r, peer: peer.name }));
     } catch {
       return [];
+    } finally {
+      clearTimeout(timer);
     }
   }));
   return replies.flat();

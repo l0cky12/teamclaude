@@ -441,7 +441,9 @@ export class Prober {
       this._readings.set(account, { usage: peer.usage, readAt: peer.readAt, peer: peer.peer });
       const q = account.quota || {};
       const lastSeenAt = Math.max(q.unified5hSeenAt ?? 0, q.unified7dSeenAt ?? 0);
-      if (peer.readAt > lastSeenAt) this.am.applyUsageData(account.index, peer.usage, peer.readAt);
+      // A peer clock a little ahead of ours dates the bars no later than now.
+      const appliedAt = Math.min(peer.readAt, now);
+      if (appliedAt > lastSeenAt) this.am.applyUsageData(account.index, peer.usage, appliedAt);
     } else if (!held?.peer || now - held.readAt >= SHARED_READING_FRESH_MS) {
       return null;
     }
@@ -454,9 +456,20 @@ export class Prober {
   }
 
   /**
+   * Whether a linked machine's reading, still fresh, stands in for this
+   * account's own read. A 429 wait (or a Retry-After the banked-resets reader
+   * kept) then only delays a read nobody needs, so it is not shown.
+   * @param {any} account
+   */
+  _coveredByPeer(account) {
+    const held = this._readings.get(account);
+    return !!held?.peer && this.now() - held.readAt < SHARED_READING_FRESH_MS;
+  }
+
+  /**
    * The readings this probe holds for each Anthropic account it can name, for
-   * GET /teamclaude/usage-readings. An account without an accountUuid has no
-   * name another machine could match, so it is left out.
+   * GET /teamclaude/usage-readings. An account without an accountUuid and an
+   * orgUuid has no name another machine could match, so it is left out.
    * @returns {import('./usage-share.js').SharedReading[]}
    */
   sharedReadings() {
@@ -464,8 +477,8 @@ export class Prober {
     const out = [];
     for (const account of this.am.accounts) {
       const held = this._readings.get(account);
-      if (!held || !account.accountUuid || !this._isProbeTarget(account)) continue;
-      out.push({ accountUuid: account.accountUuid, orgUuid: account.orgUuid || null, orgName: account.orgName || null, readAt: held.readAt, usage: held.usage });
+      if (!held || !account.accountUuid || !account.orgUuid || !this._isProbeTarget(account)) continue;
+      out.push({ accountUuid: account.accountUuid, orgUuid: account.orgUuid, readAt: held.readAt, usage: held.usage });
     }
     return out;
   }
@@ -572,8 +585,9 @@ export class Prober {
           // proxy read it itself (usage-share.js).
           from: status?.from ?? null,
           // When an Anthropic account rate limited by the usage endpoint may be
-          // read again (epoch ms), or null when it is not held back.
-          retryAt: this.usageRetryAt(account),
+          // read again (epoch ms), or null when it is not held back or a
+          // linked machine's fresh reading covers it.
+          retryAt: this._coveredByPeer(account) ? null : this.usageRetryAt(account),
         };
       }),
     };

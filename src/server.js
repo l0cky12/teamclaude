@@ -1609,7 +1609,7 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
           res.end(JSON.stringify({ ok: false, error: 'a client key cannot read the usage readings' }));
           return;
         }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ readings: hooks.sharedUsageReadings?.() ?? [] }));
         return;
       }
