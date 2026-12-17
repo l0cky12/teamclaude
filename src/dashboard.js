@@ -3315,13 +3315,7 @@ export function quotaCell(meter, columnLabel, now) {
 }
 
 /**
- * The name a Quota row draws for an account: an email shows its first four
- * characters before the "@" and an ellipsis, so the row stays recognisable
- * without printing whose login it is. The domain never shows, and a short
- * local part shows whole. The email field wins over the account name; a name
- * that is no email ("work", "account-1") is returned as it is. The page still
- * passes the result through displayText, so the shared masking applies to it.
- *
+ * Shorten the displayed email without changing the account key or log masking.
  * @param {any} account  one entry of status.accounts
  * @returns {string}
  */
@@ -3332,25 +3326,21 @@ export function quotaLabel(account) {
     var m = typeof v === 'string' ? /^([^\s@]+)@[^\s@]+$/u.exec(v) : null;
     return m ? m[1] : null;
   };
-  var who = local(a.email) != null ? local(a.email) : local(a.name);
+  var who = local(a.email) || local(a.name);
   return who == null ? String(a.name) : Array.from(who).slice(0, 4).join('') + '\u2026';
 }
 
 /**
- * The warning an enabled, signed-out OAuth account's Quota row carries, or
- * null. It follows needsSignIn and fileSignInHint, so a key, a backend, a
- * disabled account, a spent window and an upstream refusal (a re-login does
- * not cure that one) all stay quiet. `hint` is where to sign in when the
- * tokens are read from a credentials file.
- *
+ * File-backed logins need instructions for the tool that owns the credentials.
  * @param {any} account  one entry of status.accounts
  * @returns {{ text: string, hint: string|null }|null}
  */
 export function quotaSignIn(account) {
   var a = account || {};
   if (a.disabled || a.backend || refusedUpstream(a)) return null;
-  if (!needsSignIn(a) && !fileSignInHint(a)) return null;
-  return { text: 'Signed out \u00b7 Sign in again', hint: fileSignInHint(a) };
+  var hint = fileSignInHint(a);
+  if (!needsSignIn(a) && !hint) return null;
+  return { text: 'Signed out \u00b7 Sign in again', hint: hint };
 }
 
 /**
@@ -5740,6 +5730,7 @@ const PAGE = `<!doctype html>
     .q-tr { grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 12px 16px; padding: 12px 0; }
     .q-acct { grid-column: 1 / -1; }
     .q-act { grid-column: 1 / -1; align-items: flex-start; }
+    .q-row.needs-signin { padding-inline: 8px; }
     .q-row.is-current { box-shadow: none; }
     .q-ml { display: block; }
     .q-mp { font-size: 15px; }
