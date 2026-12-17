@@ -42,6 +42,17 @@ test('every entry says what can be done for it, or why nothing can', () => {
   assert.deepEqual(entryKinds(/** @type {any} */ (catalogEntry('claude'))), ['signin', 'acp']);
 });
 
+test('Agoragentic stays searchable without offering a coding agent or model backend', () => {
+  const entry = catalogEntry('agoragentic');
+  assert.ok(entry);
+  for (const term of ['agoragentic', 'agora', 'triptych', 'Triptych OS']) {
+    assert.ok(searchCatalog(term).includes(entry), term);
+  }
+  assert.deepEqual(entryKinds(entry), []);
+  assert.equal(entry.acp, undefined);
+  assert.match(entry.unsupported || '', /coding agent/i);
+});
+
 test('the tiles are the seven the owner asked for, in order, ahead of the rest', () => {
   const tiles = PROVIDER_CATALOG.filter((e) => e.tile).map((e) => e.id);
   assert.deepEqual(tiles, ['claude', 'codex', 'grok', 'opencode', 'antigravity', 'muse', 'pi']);
