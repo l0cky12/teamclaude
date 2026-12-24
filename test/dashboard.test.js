@@ -1693,7 +1693,7 @@ test('the page ships the same helper implementations it is tested against', () =
 // response, or null to queue), for a test about one card that should not
 // have to answer another's reads. `manualTimers` hands the page's setTimeout
 // to the test (`page.runTimers()`), for a poll it would otherwise wait out.
-function bootPage({ storedKey = null, storedTheme = null, storedInstance = null, autoAnswer = null, manualTimers = false, hash = '#quota' } = {}) {
+function bootPage({ storedKey = null, storedTheme = null, storedInstance = null, autoAnswer = null, manualTimers = false, hash = '#quota', now = null } = {}) {
   const els = new Map();
   // Listeners are recorded rather than absorbed, and every element built is
   // kept, so a test can drive a control the page created for itself — the
@@ -1702,19 +1702,29 @@ function bootPage({ storedKey = null, storedTheme = null, storedInstance = null,
   // Focus is recorded, with the options it was given, and moves
   // document.activeElement the way a browser does.
   const focused = [];
-  const stubEl = () => {
+  const stubEl = (tagName = '') => {
     // Listeners are recorded rather than absorbed, so a test can fire a click
     // the way the page registered it instead of reaching for an onclick the
     // page never sets. Every listener for a type is kept, in registration
     // order, since a page may attach more than one to the same element.
     const listeners = new Map();
+    const attrs = new Map();
+    let content = '';
     const target = {
-      style: {}, value: '', textContent: '', className: '', disabled: false,
+      style: {}, value: '', className: '', disabled: false, children: [], tagName,
+      get textContent() { return content; },
+      set textContent(value) { content = value; target.children.length = 0; },
+      setAttribute: (key, value) => attrs.set(key, String(value)),
+      getAttribute: key => attrs.get(key) ?? null,
       addEventListener: (type, fn) => { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
       listens: type => (listeners.get(type) || []).length > 0,
       // A browser throws on anything that is not a node (an array of them, say), and the
       // page then stops drawing: refuse it here too rather than absorb it.
-      appendChild: child => { if (!built.includes(child)) throw new TypeError('appendChild: parameter 1 is not of type Node'); return child; },
+      appendChild: child => {
+        if (!built.includes(child)) throw new TypeError('appendChild: parameter 1 is not of type Node');
+        target.children.push(child);
+        return child;
+      },
       focus: opts => { focused.push({ el: proxy, opts }); document.activeElement = proxy; },
     };
     const proxy = new Proxy(target, { get: (t, p) => (p in t ? t[p] : () => stubEl()) });
@@ -1743,7 +1753,7 @@ function bootPage({ storedKey = null, storedTheme = null, storedInstance = null,
   };
   const timers = [];
   const timerFns = manualTimers
-    ? [(fn) => { timers.push(fn); return timers.length; }, (id) => { if (id) timers[id - 1] = null; }]
+    ? [(fn, ms) => { timers.push({ fn, due: now ? now() + ms : 0 }); return timers.length; }, (id) => { if (id) timers[id - 1] = null; }]
     // A timer the page leaves pending (the Updates card's next read) must not
     // hold the test process open until it fires.
     : [(fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return t; }, clearTimeout];
@@ -1756,13 +1766,14 @@ function bootPage({ storedKey = null, storedTheme = null, storedInstance = null,
     getAttribute: k => (rootAttrs.has(k) ? rootAttrs.get(k) : null),
   };
   /** @type {any} */
-  const document = { getElementById: byId, createElement: () => stubEl(), createElementNS: () => stubEl(), documentElement, activeElement: null };
+  const document = { getElementById: byId, createElement: stubEl, createElementNS: () => stubEl(), documentElement, activeElement: null };
   const html = renderDashboardHtml();
   const script = inlineScripts(html).at(-1);
   let poll;
   const location = globalThis.location ?? { hash, hostname: '', origin: '', reload() {} };
-  new Function('document', 'localStorage', 'fetch', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'location', script)(
-    document, localStorage, fetch, fn => { poll = fn; return 1; }, () => {}, ...timerFns, location);
+  const pageDate = now ? class extends Date { static now() { return now(); } } : Date;
+  new Function('document', 'localStorage', 'fetch', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'location', 'Date', script)(
+    document, localStorage, fetch, fn => { poll = fn; return 1; }, () => {}, ...timerFns, location, pageDate);
   const answer = async (status, body = {}) => {
     requests.shift().resolve({ status, ok: status >= 200 && status < 300, json: async () => body });
     await new Promise(r => setImmediate(r));
@@ -1774,7 +1785,14 @@ function bootPage({ storedKey = null, storedTheme = null, storedInstance = null,
     requests.splice(i, 1)[0].resolve({ status, ok: status >= 200 && status < 300, json: async () => body });
     await new Promise(r => setImmediate(r));
   };
-  const runTimers = () => { const due = timers.splice(0).filter(Boolean); due.forEach(fn => fn()); };
+  const runTimers = () => {
+    const at = now ? now() : 0;
+    timers.slice().forEach((timer, i) => {
+      if (!timer || timer.due > at) return;
+      timers[i] = null;
+      timer.fn();
+    });
+  };
   // Click the control carrying this label, whoever built it. A render replaces
   // a table by building new elements rather than mutating the old ones, so the
   // mark is what keeps `labelled` counting what is on the page now instead of
@@ -2465,6 +2483,73 @@ const LEDGER_FLEET = () => ({
     { name: 'ledger-b', provider: 'anthropic', quota: { unified5h: 0.9, unified7d: 0.1 } },
     { name: 'ledger-a', provider: 'anthropic', quota: { unified5h: 0.5, unified7d: 0.1 } },
   ],
+});
+
+test('Quota reveals each sign-in email independently and polls preserve its original deadline', async () => {
+  let time = Date.now();
+  const page = bootPage({ manualTimers: true, now: () => time });
+  const [a, b, c] = LEDGER_FLEET().accounts;
+  a.email = 'long-sign-in-address-for-testing@example.com';
+  b.email = 'second@example.com';
+  c.email = 'invalid email';
+  const buttons = (from = 0) => page.built.slice(from).filter(e => e.className === 'q-email');
+  const contents = control => control.children.map(child => child.textContent);
+  const hidden = control => {
+    assert.deepEqual(contents(control), ['xxxxxxxx', 'Show email']);
+    assert.equal(control.children[0].getAttribute('aria-hidden'), 'true');
+    assert.equal(control.getAttribute('data-q'), null);
+    assert.equal(control.getAttribute('aria-label'), null);
+  };
+  const poll = async accounts => {
+    const from = page.built.length;
+    page.poll();
+    await page.answer(200, { accounts });
+    return buttons(from);
+  };
+
+  await page.answer(200, { accounts: [a, b, c] });
+  assert.equal(buttons().length, 2);
+  const [first, second] = buttons();
+  assert.equal(first.tagName, 'button');
+  assert.equal(first.type, 'button');
+  hidden(first);
+  hidden(second);
+  const accountCell = page.built.find(e => e.className === 'q-acct');
+  assert.equal(accountCell.children[0].className, 'q-line');
+  assert.equal(accountCell.children[1], first);
+  first.focus();
+  first.fire('click');
+  assert.deepEqual(contents(first), [a.email, ' Hide email']);
+  hidden(second);
+  time += 5000;
+  second.fire('click');
+  const [newSecond, newFirst] = await poll([b, a, c]);
+  assert.equal(page.document.activeElement, newFirst);
+  assert.deepEqual(contents(newFirst), [a.email, ' Hide email']);
+  assert.deepEqual(contents(newSecond), [b.email, ' Hide email']);
+  time += 9999;
+  page.runTimers();
+  assert.deepEqual(contents(newFirst), [a.email, ' Hide email']);
+  time += 1;
+  page.runTimers();
+  hidden(newFirst);
+  assert.deepEqual(contents(newSecond), [b.email, ' Hide email']);
+  time += 5000;
+  page.runTimers();
+  hidden(newSecond);
+
+  newFirst.fire('click');
+  newFirst.fire('click');
+  hidden(newFirst);
+  time += 1000;
+  newFirst.fire('click');
+  time += 14000;
+  page.runTimers();
+  assert.deepEqual(contents(newFirst), [a.email, ' Hide email'], 'the first timer cannot hide a later reveal');
+  const [changed] = await poll([{ ...a, email: 'changed@example.com' }]);
+  hidden(changed);
+  const [original] = await poll([a]);
+  hidden(original);
 });
 
 test('a row opens into a drawer that survives polls, closes again, and links to the Accounts page', async () => {

@@ -5217,7 +5217,9 @@ const PAGE = `<!doctype html>
   .q-name::before { content: ""; position: absolute; left: 4px; top: 50%; width: 6px; height: 6px; margin-top: -4px; border-right: 1.5px solid var(--faint); border-bottom: 1.5px solid var(--faint); transform: rotate(-45deg); transition: transform .16s ease-out; }
   .q-name[aria-expanded="true"]::before { transform: rotate(45deg); }
   .q-name:hover { text-decoration: underline; text-underline-offset: 3px; }
-  .q-name:focus-visible, .q-th button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .q-name:focus-visible, .q-email:focus-visible, .q-th button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .q-email { display: block; max-width: calc(100% - 20px); margin: 4px 0 0 20px; border: 0; padding: 2px 0; background: none; color: var(--accent); font-size: 12px; text-align: left; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+  .q-email-mask { margin-right: 8px; color: var(--dim); filter: blur(3px); user-select: none; }
   .q-chip { font-size: 12px; line-height: 18px; padding: 0 8px; border-radius: 4px; border: 1px solid var(--line2); color: var(--dim); white-space: nowrap; }
   .q-chip.current, .q-chip.drain { color: var(--text); border-color: var(--dim); }
   .q-chip.throttled, .q-chip.cordoned { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
@@ -7018,6 +7020,52 @@ ${SHARED_HELPERS}
   var quotaSort = null;
   var quotaShown = Object.create(null);
   var quotaControls = Object.create(null);
+  var quotaEmailReveals = new Map();
+
+  function quotaEmail(account) {
+    var email = account.email;
+    return typeof email === 'string' && /^[^\\s@]+@[^\\s@]+$/.test(email) ? email : null;
+  }
+
+  function paintQuotaEmail(b, email) {
+    b.textContent = '';
+    if (email) {
+      var address = el('span', 'mono');
+      address.textContent = email;
+      b.appendChild(address);
+      b.appendChild(el('span', '', ' Hide email'));
+    } else {
+      var mask = el('span', 'q-email-mask mono', 'xxxxxxxx');
+      mask.setAttribute('aria-hidden', 'true');
+      b.appendChild(mask);
+      b.appendChild(el('span', '', 'Show email'));
+    }
+  }
+
+  function quotaEmailButton(key, email) {
+    var id = 'email:' + key;
+    var b = button('q-email', '', function () {
+      var reveal = quotaEmailReveals.get(key);
+      if (reveal && reveal.email === email && reveal.deadline > Date.now()) {
+        quotaEmailReveals.delete(key);
+        paintQuotaEmail(b, null);
+        return;
+      }
+      reveal = { email: email, deadline: Date.now() + 15000 };
+      quotaEmailReveals.set(key, reveal);
+      paintQuotaEmail(b, email);
+      setTimeout(function () {
+        if (quotaEmailReveals.get(key) !== reveal) return;
+        quotaEmailReveals.delete(key);
+        if (quotaControls[id]) paintQuotaEmail(quotaControls[id], null);
+      }, 15000);
+    });
+    // The row key can contain the email when it is also the account name.
+    quotaControls[id] = b;
+    var reveal = quotaEmailReveals.get(key);
+    paintQuotaEmail(b, reveal && reveal.email === email ? email : null);
+    return b;
+  }
 
   function fmt1(n) {
     return (Math.round(n * 10) / 10).toFixed(1);
@@ -7168,6 +7216,7 @@ ${SHARED_HELPERS}
   // Draws a row, and its drawer under it when it is open, into the table.
   function quotaRowInto(table, row, section, s) {
     var open = !!expanded['row:' + row.key];
+    var email = quotaEmail(row.account);
     var el0 = el('div', 'q-tr q-row' + (row.current ? ' is-current' : '') + (row.exhausted ? ' is-spent' : '') + (row.signIn ? ' needs-signin' : ''));
     el0.setAttribute('role', 'row');
     var who = el('div', 'q-acct');
@@ -7178,7 +7227,7 @@ ${SHARED_HELPERS}
       quotaRender();
     }));
     name.setAttribute('aria-expanded', String(open));
-    name.title = displayText(row.name);
+    if (row.name !== email) name.title = displayText(row.name);
     line.appendChild(name);
     row.chips.forEach(function (c) {
       var chip = el('span', 'q-chip ' + c.cls, c.text);
@@ -7186,6 +7235,7 @@ ${SHARED_HELPERS}
       line.appendChild(chip);
     });
     who.appendChild(line);
+    if (email) who.appendChild(quotaEmailButton(row.key, email));
     if (row.signIn) {
       var warn = el('div', 'q-warn');
       warn.setAttribute('role', 'status');
@@ -7356,9 +7406,17 @@ ${SHARED_HELPERS}
   function renderQuota(s) {
     // A rebuild takes the focused control with it; the one that had focus is
     // found again by its name once the new ones are drawn.
-    var had = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute('data-q') : null;
+    var active = document.activeElement;
+    var had = active && active.getAttribute ? active.getAttribute('data-q') : null;
+    if (active && !had) had = Object.keys(quotaControls).find(function (id) { return quotaControls[id] === active; });
     quotaControls = Object.create(null);
     var accounts = s.accounts || [];
+    var now = Date.now();
+    quotaEmailReveals.forEach(function (reveal, key) {
+      if (reveal.deadline <= now || !accounts.some(function (a) { return cardNoteKey(a) === key && quotaEmail(a) === reveal.email; })) {
+        quotaEmailReveals.delete(key);
+      }
+    });
     var tabs = providerTabs(accounts);
     if (!tabs.some(function (t) { return t.key === currentTab; })) currentTab = 'all';
     var tabBox = document.getElementById('tabs');
@@ -7384,7 +7442,7 @@ ${SHARED_HELPERS}
       return;
     }
     var probeAccounts = (s.probe || {}).accounts || [];
-    var ctx = { status: s, fable: fable, now: Date.now(), caller: s.caller, sort: quotaSort, showExhausted: quotaShown };
+    var ctx = { status: s, fable: fable, now: now, caller: s.caller, sort: quotaSort, showExhausted: quotaShown };
     groups.forEach(function (g) {
       var entries = [];
       accounts.forEach(function (a, i) {
