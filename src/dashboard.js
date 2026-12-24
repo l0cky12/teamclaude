@@ -5218,7 +5218,7 @@ const PAGE = `<!doctype html>
   .q-name[aria-expanded="true"]::before { transform: rotate(45deg); }
   .q-name:hover { text-decoration: underline; text-underline-offset: 3px; }
   .q-name:focus-visible, .q-email:focus-visible, .q-th button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .q-email { display: block; max-width: calc(100% - 20px); margin: 4px 0 0 20px; border: 0; padding: 2px 0; background: none; color: var(--accent); font-size: 12px; text-align: left; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+  .q-email { display: block; height: auto; min-height: 24px; max-width: calc(100% - 20px); margin: 4px 0 0 20px; border: 0; padding: 2px 0; background: none; color: var(--accent); font-size: 12px; text-align: left; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
   .q-email-mask { margin-right: 8px; color: var(--dim); filter: blur(3px); user-select: none; }
   .q-chip { font-size: 12px; line-height: 18px; padding: 0 8px; border-radius: 4px; border: 1px solid var(--line2); color: var(--dim); white-space: nowrap; }
   .q-chip.current, .q-chip.drain { color: var(--text); border-color: var(--dim); }
