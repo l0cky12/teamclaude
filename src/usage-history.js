@@ -31,7 +31,12 @@
 import { costAt, priceLookup } from './api-pricing.js';
 
 /** @typedef {{ requests: number, input: number, output: number, cacheRead: number, cacheWrite: number }} Tally */
-/** @typedef {{ provider: string, account: string, model: string, tally: Tally }} Row */
+/**
+ * `imported` marks a row that came from usage-import.js. It is part of what
+ * tells rows apart, so no configured account name can be mistaken for it. A
+ * recorded history never holds one, so the saved form has no place for it.
+ * @typedef {{ provider: string, account: string, model: string, tally: Tally, imported?: boolean }} Row
+ */
 /** @typedef {Map<string, Row>} Bucket */
 /**
  * One row as saved: `[provider, account, model, requests, input, output, cacheRead, cacheWrite]`.
@@ -56,7 +61,7 @@ import { costAt, priceLookup } from './api-pricing.js';
  *   kinds: { cacheRead: number[], cacheWrite: number[], input: number[], output: number[] },
  *   cost: InsightsCost,
  *   providers: Series[],
- *   accounts: (Series & { account: string })[],
+ *   accounts: (Series & { account: string, imported?: boolean })[],
  *   models: ({ provider: string, model: string, tokens: number, requests: number, cost: number|null, pricedRequests: number } & Tally)[],
  *   imported?: ImportedSummary,
  * }} Insights
@@ -192,14 +197,16 @@ function modelName(model) {
 }
 
 /**
- * Rows keyed by provider, account and model. NUL cannot appear in any of the
- * three, so the key cannot be produced by two different rows.
+ * Rows keyed by provider, account and model, and whether they were imported.
+ * NUL cannot appear in any of the three names, so the key cannot be produced
+ * by two different rows.
  * @param {string} provider
  * @param {string} account
  * @param {string} model
+ * @param {boolean} [imported]
  */
-function rowKey(provider, account, model) {
-  return `${provider}\u0000${account}\u0000${model}`;
+function rowKey(provider, account, model, imported = false) {
+  return `${provider}\u0000${account}\u0000${model}${imported ? '\u0000imported' : ''}`;
 }
 
 export class UsageHistory {
@@ -235,27 +242,29 @@ export class UsageHistory {
    * @param {number} ts
    * @param {Row} row
    */
-  book(ts, { provider, account, model, tally }) {
+  book(ts, row) {
     if (this.since == null || ts < this.since) this.since = ts;
     const day = dayKey(ts);
     const hour = Math.floor(ts / HOUR_MS);
     // Pruning runs when a write opens a new bucket: that is the only time the
     // retention edge can have moved past something since the last prune.
     const opening = !this.days.has(day) || !this.hours.has(hour);
-    this._add(this._bucket(this.days, day), provider, account, model, tally);
-    this._add(this._bucket(this.hours, hour), provider, account, model, tally);
+    this._add(this._bucket(this.days, day), row);
+    this._add(this._bucket(this.hours, hour), row);
     if (opening) this._prune(this._now());
   }
 
   /**
    * This history and another as one new history, leaving both as they were.
+   * The row cap is not applied again: both sides are already within it, and
+   * folding one side's models into `(other)` would lose their prices.
    * @param {UsageHistory} other
    */
   plus(other) {
     const sum = new UsageHistory({ now: this._now });
     for (const h of [this, other]) {
-      for (const [k, b] of h.days) for (const r of b.values()) sum._add(sum._bucket(sum.days, k), r.provider, r.account, r.model, r.tally);
-      for (const [k, b] of h.hours) for (const r of b.values()) sum._add(sum._bucket(sum.hours, k), r.provider, r.account, r.model, r.tally);
+      for (const [k, b] of h.days) for (const r of b.values()) sum._add(sum._bucket(sum.days, k), r, Infinity);
+      for (const [k, b] of h.hours) for (const r of b.values()) sum._add(sum._bucket(sum.hours, k), r, Infinity);
       if (h.since != null && (sum.since == null || h.since < sum.since)) sum.since = h.since;
     }
     return sum;
@@ -275,23 +284,21 @@ export class UsageHistory {
 
   /**
    * @param {Bucket} bucket
-   * @param {string} provider
-   * @param {string} account
-   * @param {string} model
-   * @param {Tally} tally
+   * @param {Row} add
+   * @param {number} [cap]
    */
-  _add(bucket, provider, account, model, tally) {
-    let key = rowKey(provider, account, model);
+  _add(bucket, { provider, account, model, tally, imported }, cap = HISTORY_ROW_CAP) {
+    let key = rowKey(provider, account, model, imported);
     let row = bucket.get(key);
-    if (!row && bucket.size >= HISTORY_ROW_CAP) {
+    if (!row && bucket.size >= cap) {
       // The overflow row is per account, so a full bucket still says whose
       // tokens they were. It can take the bucket past the cap by one row per
       // account, which the config bounds.
       model = OVERFLOW_MODEL;
-      key = rowKey(provider, account, model);
+      key = rowKey(provider, account, model, imported);
       row = bucket.get(key);
     }
-    if (!row) bucket.set(key, row = { provider, account, model, tally: emptyTally() });
+    if (!row) bucket.set(key, row = { provider, account, model, tally: emptyTally(), ...(imported ? { imported } : {}) });
     addTally(row.tally, tally);
   }
 
@@ -377,9 +384,9 @@ export class UsageHistory {
       if (!Array.isArray(r) || r.length < 8) continue;
       const [provider, account, model] = r;
       if (typeof provider !== 'string' || typeof account !== 'string' || typeof model !== 'string' || !account) continue;
-      this._add(bucket, provider, account, modelName(model), {
+      this._add(bucket, { provider, account, model: modelName(model), tally: {
         requests: count(r[3]), input: count(r[4]), output: count(r[5]), cacheRead: count(r[6]), cacheWrite: count(r[7]),
-      });
+      } });
     }
   }
 
@@ -480,7 +487,7 @@ function summarize(range, unit, buckets, current, before, since) {
   const cost = { total: 0, values: zeros(), previous: /** @type {number|null} */ (null), unpricedTokens: 0 };
   /** @type {Map<string, Series>} */
   const providers = new Map();
-  /** @type {Map<string, Series & { account: string }>} */
+  /** @type {Map<string, Series & { account: string, imported?: boolean }>} */
   const accounts = new Map();
   /** @returns {Omit<Series, 'provider'>} */
   const series = () => ({ tokens: 0, cost: 0, values: zeros(), requestValues: zeros(), costValues: zeros(), ...emptyTally() });
@@ -517,9 +524,9 @@ function summarize(range, unit, buckets, current, before, since) {
       let p = providers.get(row.provider);
       if (!p) providers.set(row.provider, p = { provider: row.provider, ...series() });
       book(p, i, t, tokens, usd);
-      const ak = rowKey(row.provider, row.account, '');
+      const ak = rowKey(row.provider, row.account, '', row.imported);
       let a = accounts.get(ak);
-      if (!a) accounts.set(ak, a = { provider: row.provider, account: row.account, ...series() });
+      if (!a) accounts.set(ak, a = { provider: row.provider, account: row.account, ...(row.imported ? { imported: true } : {}), ...series() });
       book(a, i, t, tokens, usd);
       const mk = rowKey(row.provider, '', row.model);
       let m = models.get(mk);
@@ -586,4 +593,16 @@ export function insightsRange(url) {
 export function insightsImported(url) {
   const q = String(url || '').split('?')[1] || '';
   return new URLSearchParams(q).get('imported') === '1';
+}
+
+/**
+ * The moment a GET /teamclaude/insights URL says imported history has to be
+ * from before (`importedBefore`, epoch milliseconds), or null. A machine adding
+ * up several proxies sends it (fleet-insights.js).
+ * @param {string|undefined} url
+ */
+export function insightsImportedBefore(url) {
+  const q = String(url || '').split('?')[1] || '';
+  const ms = Number(new URLSearchParams(q).get('importedBefore') ?? NaN);
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
 }

@@ -3879,6 +3879,13 @@ export function spansYears(data) {
   return String(year(b[0])) !== String(year(b[b.length - 1]));
 }
 
+// What tells one account row of an insights reply from another. Imported usage
+// is a row of its own even beside an account someone named "(imported)".
+/** @param {any} a  a row of its `accounts` */
+export function accountKey(a) {
+  return (a.imported ? 'imported:' : '') + a.provider + '/' + a.account;
+}
+
 // The series the timeline stacks for one "split by" choice, bottom first, each
 // with its colour as a CSS variable so the theme decides the shade.
 //
@@ -3938,7 +3945,7 @@ export function insightsSeries(data, split, accounts, metric) {
     // Every machine at once: the accounts only a linked machine has come
     // after this one's, by name, so they too keep a colour across ranges.
     if (data.scope === 'all') {
-      (data.accounts || []).map(function (/** @type {any} */ a) { return a.provider + '/' + a.account; })
+      (data.accounts || []).map(accountKey)
         .filter(function (/** @type {string} */ k) { return known.indexOf(k) < 0; })
         .sort()
         .forEach(function (/** @type {string} */ k) { known.push(k); });
@@ -3948,9 +3955,9 @@ export function insightsSeries(data, split, accounts, metric) {
     /** @type {{ key: string, label: string, color: string, values: number[], total: number }|null} */
     var other = null;
     (data.accounts || []).forEach(function (/** @type {any} */ a) {
-      var slot = known.indexOf(a.provider + '/' + a.account);
+      var slot = known.indexOf(accountKey(a));
       if (slot >= 0 && slot < 8) {
-        bySlot[slot] = { key: a.provider + '/' + a.account, label: a.account, color: 'var(--is' + (slot + 1) + ')', values: pick(a).slice(), total: tot(a) };
+        bySlot[slot] = { key: accountKey(a), label: a.account, color: 'var(--is' + (slot + 1) + ')', values: pick(a).slice(), total: tot(a) };
       } else {
         if (!other) other = { key: 'other', label: 'Other', color: 'var(--dim)', values: zeros(), total: 0 };
         for (var i = 0; i < n; i++) other.values[i] += pick(a)[i] || 0;
@@ -4656,7 +4663,7 @@ export function breakdownRows(data, by, metric) {
       var cost = costOf(a, a.provider);
       // A fleet sum missing a machine's per-bucket cost would draw its share as nothing.
       var series = byCost ? (cost != null && d.splitDetail !== false ? a.costValues : null) : a.values;
-      add(a.provider + '/' + a.account, a.account, groupLabel(a.provider), 'var(--ip-' + providerTone(a.provider) + ')', a, cost, Array.isArray(series) ? series : null);
+      add(accountKey(a), a.account, groupLabel(a.provider), 'var(--ip-' + providerTone(a.provider) + ')', a, cost, Array.isArray(series) ? series : null);
     });
   } else if (by === 'machine') {
     (d.instances || []).forEach(function (/** @type {any} */ m, /** @type {number} */ i) {
@@ -5076,7 +5083,7 @@ const SHARED_HELPERS = [
   peerLinkRequest, peerLinkOutcome, peerTestOutcome, linkSelfOptions, linkBackNotice, instanceLink, parseInstanceLink, linkAddMissing,
   accountSyncRequest, accountSyncUser, accountSyncOwnMode, accountSyncMembers, accountSyncLine, peerSyncCell, accountSyncApprovalHref, accountSyncSignInOutcome, accountSyncCancelOutcome, accountSyncOutcome,
   fmtTokens, fmtUsd, fmtUsdShort, niceCeil, insightsRangeText, spansYears, insightsChange, insightsBucketLabel, insightsSeries, stackSeries, seriesStats, recordedFrom, insightsDayKey, bucketAt, labelStep, pricedRequests, cacheHitRate, peakBucket, providerRows, topModels, fleetMissingText,
-  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, insightsPace, monthTotals, calendarGrid, breakdownRows,
+  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, accountKey, insightsPace, monthTotals, calendarGrid, breakdownRows,
   orDayLabel, openRouterView, openRouterKeyRequest,
   builtinProviders, providersRequest, providerCatalog, providerCatalogNotice, providerTiles, providerSearch,
   providerKindText, backendKeyRequest, backendKeyOutcome, acpRequest, acpFailText, acpPrepareView, agentRowView, commandDisplay,
@@ -6582,7 +6589,7 @@ const PAGE = `<!doctype html>
       <div id="insBody"></div>
       <details class="insabout">
         <summary>How these figures are made</summary>
-        <p>The API cost is an estimate: what these tokens would cost at the providers' list prices, with cache writes at the 5-minute rate. Third-party backends and unknown models are not priced. Anything marked projected, or drawn with a dashed edge, is a projection from recent full days, not a measurement. Tokens include cache reads and writes. History imported with <code>teamclaude usage import</code> is usage from before the proxy began recording, read from T3 Code's own records. It is shown under the account name (imported), since T3 Code does not say which account it was, and is counted only while Include imported is on. Days follow each proxy's clock; a year of days and the last 48 hours are kept in its state file.</p>
+        <p>The API cost is an estimate: what these tokens would cost at the providers' list prices, with cache writes at the 5-minute rate. Third-party backends and unknown models are not priced. Anything marked projected, or drawn with a dashed edge, is a projection from recent full days, not a measurement. Tokens include cache reads and writes. History imported with <code>teamclaude usage import</code> is usage from before the proxy began recording, read from T3 Code's own records. It is shown under the account name (imported), since T3 Code does not say which account it was, and is counted only while Include imported is on. With all machines shown, only what is older than the first recording on any of them is taken, so that nothing one machine recorded is added again from another's import. Days follow each proxy's clock; a year of days and the last 48 hours are kept in its state file.</p>
       </details>
     </section>
 
@@ -9420,7 +9427,7 @@ ${SHARED_HELPERS}
       meters.appendChild(bars);
       var trend = el('div', 'weekTrend');
       row.appendChild(trend);
-      var series = history && (history.accounts || []).find(function (x) { return x.account === a.name && x.provider === accountGroup(a); });
+      var series = history && (history.accounts || []).find(function (x) { return !x.imported && x.account === a.name && x.provider === accountGroup(a); });
       if (series && series.tokens > 0 && series.values) {
         kpiSpark(trend, history, series.values, 'var(--ink)', from);
         trend.appendChild(el('small', '', fmtTokens(series.tokens) + ' tokens · 7d'));

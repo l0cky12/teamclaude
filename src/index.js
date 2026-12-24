@@ -3235,16 +3235,17 @@ async function usageCommand() {
   const [sub] = positionals;
   const path = getUsageImportPath();
   if (sub === 'undo') {
-    if (!existsSync(path)) { console.log('Nothing to undo: no usage has been imported.'); return; }
-    await removeUsageImport(path);
-    console.log(`Removed the imported usage (${path}). The recorded history was never changed.`);
+    const removed = await withUsageImportLock(path, async () => existsSync(path) && (await removeUsageImport(path), true));
+    console.log(removed
+      ? `Removed the imported usage (${path}). The recorded history was never changed.`
+      : 'Nothing to undo: no usage has been imported.');
     return;
   }
 
-  const held = await loadUsageImport(path);
   const recordedSince = (await loadState())?.usageHistory?.since;
   const since = typeof recordedSince === 'number' ? recordedSince : null;
   if (sub === undefined) {
+    const held = await loadUsageImport(path);
     console.log(held ? `Imported from T3 Code:\n${describeImport(held, since)}` : 'No usage has been imported.');
     console.log(`\n${USAGE_COMMAND_HELP}`);
     return;
@@ -3252,8 +3253,15 @@ async function usageCommand() {
 
   const source = values.from || defaultT3CachePath();
   const found = await loadT3Usage(source);
-  const imported = held ?? new UsageImport();
-  const { added, already, recorded } = imported.add(found.responses, since ?? Date.now());
+  const merge = async () => {
+    const imported = await loadUsageImport(path) ?? new UsageImport();
+    const result = imported.add(found.responses, since ?? Date.now());
+    if (values.apply && result.added.length) await saveUsageImport(path, imported);
+    return result;
+  };
+  // Another import between the read and the write would be lost, so a saving
+  // one holds the lock over both. A preview writes nothing, a lock included.
+  const { added, already, recorded } = await (values.apply ? withUsageImportLock(path, merge) : merge());
   /** @param {number} n */
   const n = n => n.toLocaleString('en-US');
   console.log(`Reading ${source}`);
@@ -3264,7 +3272,7 @@ async function usageCommand() {
   } else {
     console.log(`Recording began ${new Date(since).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })} (${getStatePath()})`);
   }
-  console.log(`  ${n(recorded)} responses came after that and are left out`);
+  console.log(`  ${n(recorded)} responses came after that, or within the hour before it, and are left out`);
   if (already) console.log(`  ${n(already)} were imported before`);
   for (const [why, k] of Object.entries(found.skipped)) console.log(`  ${n(k)} rows not imported (${why})`);
   if (!added.length) { console.log('\nNothing new to import.'); return; }
@@ -3273,8 +3281,23 @@ async function usageCommand() {
   fresh.add(added, since ?? Date.now());
   console.log(`\n${values.apply ? 'Imported' : 'Would import'}:\n${describeImport(fresh, since)}`);
   if (!values.apply) { console.log('\nThis was a preview; nothing was saved. Add --apply to save it.'); return; }
-  await saveUsageImport(path, imported);
   console.log(`\nSaved to ${path}. A running proxy picks it up by itself.\nRemove it with: teamclaude usage undo`);
+}
+
+/**
+ * Run `fn` as the only `usage` command changing the import at `path`.
+ * @template T
+ * @param {string} path
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+async function withUsageImportLock(path, fn) {
+  try {
+    return await withConfigLock(path, fn, { strict: true });
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'LOCK_BUSY') throw err;
+    throw new UsageImportError('another usage import or undo is running; try again when it has finished');
+  }
 }
 
 /** @param {string[]} argv */

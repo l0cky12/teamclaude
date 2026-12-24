@@ -27,6 +27,14 @@
 // an answer that is not back within a short grace is read on in the
 // background while the sum goes on without it (state `pending`; the page asks
 // again in a moment). Without a cache every read asks every peer and waits.
+//
+// History imported from T3 Code (usage-import.js) is what RAN on a machine,
+// and a machine's work may have gone through another's proxy, which recorded
+// it. One proxy's import can so hold what another recorded. In the sum an
+// import therefore counts only up to where the first of the machines counted
+// began recording, not up to where its own did. That moment is known only
+// once the peers have answered, so those with an import are asked twice:
+// for their recorded history, then again with the moment.
 
 import { peerRequest } from './peers.js';
 import { dayKey } from './usage-history.js';
@@ -79,20 +87,19 @@ function tokensOf(t) {
 }
 
 /**
- * Ask one peer for its own insights over `range`. With `imported` it is asked to
- * count its imported history too (usage-import.js); one from before that
- * ignores the parameter, and has none.
+ * Ask one peer for its own insights over `range`. `more` is further query
+ * parameters about its imported history.
  * @param {Peer} peer
  * @param {string} range
- * @param {boolean} imported
+ * @param {string} more
  * @param {typeof peerRequest} request
  * @param {number} timeoutMs
  * @returns {Promise<{ data: Insights|null, state: FleetInstance['state'], error?: string }>}
  */
-async function readPeer(peer, range, imported, request, timeoutMs) {
+async function readPeer(peer, range, more, request, timeoutMs) {
   let out;
   try {
-    out = await request(peer, 'insights?range=' + encodeURIComponent(range) + (imported ? '&imported=1' : ''), { timeoutMs });
+    out = await request(peer, 'insights?range=' + encodeURIComponent(range) + more, { timeoutMs });
   } catch (err) {
     return { data: null, state: 'unreachable', error: /** @type {Error} */ (err).message };
   }
@@ -195,17 +202,38 @@ export class FleetCache {
 
 /**
  * This machine's insights plus every peer's. Read now, and waited for, unless
- * a `cache` is given (the proxy's own). `imported` asks the peers to count
- * their imported history, as `local` must then have done with its own.
- * @param {{ local: Insights, imported?: boolean, selfName: string, peers: Peer[], request?: typeof peerRequest, timeoutMs?: number, cache?: FleetCache }} opts
+ * a `cache` is given (the proxy's own).
+ *
+ * `local` gives this machine's insights over `range`, taking its imported
+ * history only from before the moment it is passed (null: its own limit).
+ * `since` is when this machine began recording. `imported` counts imported
+ * history in the figures, here and on the peers.
+ * @param {{
+ *   range: string, local: (importedBefore: number|null) => Insights, since: number|null, imported?: boolean,
+ *   selfName: string, peers: Peer[], request?: typeof peerRequest, timeoutMs?: number, cache?: FleetCache,
+ * }} opts
  * @returns {Promise<FleetInsights>}
  */
-export async function fleetInsights({ local, imported = false, selfName, peers, request = peerRequest, timeoutMs = FLEET_PEER_TIMEOUT_MS, cache }) {
-  /** @param {Peer} p */
-  const ask = p => readPeer(p, local.range, imported, request, timeoutMs);
-  const read = await Promise.all(peers.map(p => cache ? cache.read(p, imported ? `${local.range}+imported` : local.range, (q) => ask(q)) : ask(p)));
+export async function fleetInsights({ range, local, since, imported = false, selfName, peers, request = peerRequest, timeoutMs = FLEET_PEER_TIMEOUT_MS, cache }) {
+  /** @param {Peer} p @param {string} more */
+  const ask = (p, more) => cache
+    ? cache.read(p, range + more, q => readPeer(q, range, more, request, timeoutMs))
+    : readPeer(p, range, more, request, timeoutMs);
+  const recorded = await Promise.all(peers.map(p => ask(p, '')));
+  // Only machines in the sum count: what one that cannot be read has recorded
+  // is not in it to be counted twice.
+  const starts = [since, ...recorded.map(r => r.state === 'ok' ? r.data?.since : null)].filter(s => typeof s === 'number');
+  const first = starts.length ? Math.min(...starts) : null;
+  const read = await Promise.all(recorded.map(async (r, i) => {
+    // A peer with no import, or from before there were any, has said it all.
+    if (r.state !== 'ok' || !r.data?.imported || (!imported && r.data.since === first)) return r;
+    const again = await ask(peers[i], (first == null ? '' : `&importedBefore=${first}`) + (imported ? '&imported=1' : ''));
+    // Not counting imports, the recorded figures stand by themselves; only
+    // the note of how much was imported has to wait for the second answer.
+    return imported || again.state === 'ok' ? again : { ...r, data: { ...r.data, imported: undefined } };
+  }));
   return mergeInsights([
-    { name: selfName, self: true, state: 'ok', data: local },
+    { name: selfName, self: true, state: 'ok', data: local(first) },
     ...peers.map((p, i) => ({ name: p.name, self: false, ...read[i] })),
   ]);
 }
@@ -244,7 +272,7 @@ export function mergeInsights(parts) {
   /** @typedef {import('./usage-history.js').Series} Series */
   /** @type {Map<string, Series>} */
   const providers = new Map();
-  /** @type {Map<string, Series & { account: string }>} */
+  /** @type {Map<string, Series & { account: string, imported?: boolean }>} */
   const accounts = new Map();
   let splitDetail = true;
   /** @type {import('./usage-history.js').ImportedSummary|undefined} */
@@ -347,9 +375,9 @@ export function mergeInsights(parts) {
     // Accounts by provider and name: an account synced to several machines
     // (credential-sync.js) is one account, spending on each of them.
     for (const a of Array.isArray(d.accounts) ? d.accounts : []) {
-      const key = a.provider + '\u0000' + a.account;
+      const key = a.provider + '\u0000' + a.account + (a.imported ? '\u0000imported' : '');
       let e = accounts.get(key);
-      if (!e) accounts.set(key, e = { provider: a.provider, account: a.account, ...series() });
+      if (!e) accounts.set(key, e = { provider: a.provider, account: a.account, ...(a.imported ? { imported: true } : {}), ...series() });
       addRow(e, a);
     }
     for (const m of Array.isArray(d.models) ? d.models : []) {

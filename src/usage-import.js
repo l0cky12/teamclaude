@@ -15,6 +15,11 @@
 // machine sent through another proxy. Neither contains the other, and the
 // proxy keeps no response ids to match them by.
 //
+// "Before" stops an hour short of the first recorded response. The proxy books
+// a response when its stream closes and T3 dates it by when the CLI logged it,
+// which for a long one is earlier: up to the very moment recording began, the
+// same response could be in both.
+//
 // The import lives in a file of its own beside the state file, and only the
 // CLI writes it. The running server rewrites the state file every minute, so
 // an import into that would race it. As a separate file, undo is deleting it,
@@ -54,7 +59,7 @@ import { UsageHistory } from './usage-history.js';
  * @typedef {[string, string, number, number, number, number, number]} SlotRow
  */
 /**
- * The saved form. `until` is when recording began as of the last import, `slots`
+ * The saved form. `until` is where the last import stopped, `slots`
  * is slot number → its rows as one JSON string (as in the state file), and `ids`
  * is every imported response's hash, ID_LENGTH characters each, end to end.
  * @typedef {{ v: number, source: 't3', until: number, slots: Record<string, string>, ids: string }} SavedImport
@@ -64,6 +69,13 @@ import { UsageHistory } from './usage-history.js';
 export const IMPORTED_ACCOUNT = '(imported)';
 /** The version of T3's usage cache this reads. Its rows are positional, so another version is refused. */
 export const T3_CACHE_VERSION = 22;
+
+/**
+ * How long before recording began the import stops: longer than one response
+ * takes from the first part the CLI logs to the end of its stream, and than
+ * two linked machines' clocks differ.
+ */
+export const IMPORT_MARGIN_MS = 60 * 60 * 1000;
 
 const SLOT_MS = 15 * 60 * 1000;
 const SAVED_VERSION = 1;
@@ -93,11 +105,12 @@ function shortId(s) {
  * response id alone. A row T3 has no id for is known by all it does say.
  * @param {string} provider
  * @param {unknown[]} row
+ * @param {string} model
  * @param {unknown} session
  */
-function responseKey(provider, row, session) {
+function responseKey(provider, row, model, session) {
   const key = row[8];
-  if (typeof key !== 'string') return JSON.stringify([provider, session, row[0], ...row.slice(3, 8)]);
+  if (typeof key !== 'string') return JSON.stringify([provider, model, session, row[0], ...row.slice(3, 8)]);
   if (provider === 'codex') {
     let last;
     try { last = JSON.parse(key).at(-1); } catch { /* not the array form: the key is used whole */ }
@@ -107,9 +120,40 @@ function responseKey(provider, row, session) {
 }
 
 /**
+ * The files T3 still counts, by an overlay's `order`: `[start, count]` ranges
+ * over every path, the base cache's first and then the overlay's new ones. A
+ * path no range covers is a log T3 has dropped since it wrote the base. Null
+ * when the list makes no sense, which T3 answers by keeping every file.
+ * @template T
+ * @param {Map<string, T>} files
+ * @param {unknown} order
+ * @returns {Map<string, T>|null}
+ */
+function inOrder(files, order) {
+  if (!Array.isArray(order)) return null;
+  const all = [...files];
+  /** @type {Map<string, T>} */
+  const kept = new Map();
+  for (const range of order) {
+    if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isInteger)) return null;
+    const [start, n] = range;
+    if (start < 0 || n <= 0 || start + n > all.length) return null;
+    for (const [path, file] of all.slice(start, start + n)) kept.set(path, file);
+  }
+  return kept;
+}
+
+/**
+ * Each CLI's own vendor's models, by name. A CLI pointed at another vendor's
+ * model spent nothing at its own.
+ * @type {Record<string, RegExp>}
+ */
+const OWN_MODELS = { claude: /^claude-/i, codex: /^(gpt-|o\d|codex-|chatgpt-)[^/]*$/i };
+
+/**
  * The responses in T3's usage cache. `overlay` is its `.changes` file, which
- * holds newer versions of some of the files and applies only to the cache it
- * was written against.
+ * holds newer versions of some of the files, says which files are left, and
+ * applies only to the cache it was written against.
  *
  * A row is `[ms, model, session, uncached input, cached input, cache writes,
  * output, reasoning, id, …]`, with `model` and `session` indexes into lists.
@@ -127,11 +171,16 @@ export function readT3Usage(cache, overlay = null) {
   /** @type {string[]} */
   const warnings = [];
   /** @type {Map<string, { file: any, from: any }>} */
-  const files = new Map();
+  let files = new Map();
   for (const [path, file] of Object.entries(cache.files)) files.set(path, { file, from: cache });
   if (overlay) {
     if (overlay.version === cache.version && overlay.baseId === cache.baseId && overlay.files) {
       for (const [path, file] of Object.entries(overlay.files)) files.set(path, { file, from: overlay });
+      if (overlay.order !== undefined) {
+        const kept = inOrder(files, overlay.order);
+        if (kept) files = kept;
+        else warnings.push('its .changes file does not say clearly which session logs are left, so all of them were read');
+      }
     } else {
       warnings.push('its .changes file belongs to another version of the cache and was not used');
     }
@@ -153,9 +202,8 @@ export function readT3Usage(cache, overlay = null) {
       // Grok's too: T3 keeps rows for it but leaves nearly all of them out of
       // its own totals, so there is nothing to check them against.
       if (source !== 'claude' && source !== 'codex') { skip(`${source}`); continue; }
-      // A CLI pointed at some other vendor's model spent nothing at its own.
-      if (source === 'claude' ? !/claude/i.test(model) : model.includes('/')) { skip('other vendors\' models'); continue; }
-      const id = shortId(responseKey(source, row, from.sessions?.[row[2]]));
+      if (!OWN_MODELS[source].test(model)) { skip('other vendors\' models'); continue; }
+      const id = shortId(responseKey(source, row, model, from.sessions?.[row[2]]));
       const written = count(row[5]);
       /** @type {ImportedResponse} */
       const got = {
@@ -234,15 +282,16 @@ export class UsageImport {
   }
 
   /**
-   * Take in the responses from before `until`, the moment recording began,
-   * that are not in already. Nothing is ever taken out, so importing again
+   * Take in the responses from before `since`, the moment recording began (less
+   * the margin), that are not in already. Nothing is ever taken out, so importing again
    * after T3 has dropped its oldest rows keeps them here.
    * @param {ImportedResponse[]} responses
-   * @param {number} until
+   * @param {number} since
    * @returns {{ added: ImportedResponse[], already: number, recorded: number }}
-   *   `recorded` is how many came after recording began and were left out
+   *   `recorded` is how many came too late for that and were left out
    */
-  add(responses, until) {
+  add(responses, since) {
+    const until = since - IMPORT_MARGIN_MS;
     /** @type {ImportedResponse[]} */
     const added = [];
     let already = 0;
@@ -262,18 +311,20 @@ export class UsageImport {
    * The import as a usage history, on this process's local days, for
    * UsageHistory.insights() to count or to report beside its own.
    *
-   * `since` is when the recorded history began. It can be earlier than it was
-   * at import (a state file restored from a backup), and what the proxy has
-   * recorded wins: a slot it covers any part of is left out.
+   * `since` is when the recorded history began, on this proxy or on any other
+   * it is summed with. It can be earlier than it was at import (a state file
+   * restored from a backup, a linked machine that began sooner), and what a
+   * proxy has recorded wins: a slot it may cover any part of is left out.
    * @param {number|null} since
    * @param {{ now?: () => number }} [opts]
    */
   toHistory(since, { now = Date.now } = {}) {
     const history = new UsageHistory({ now });
+    const until = since == null ? Infinity : since - IMPORT_MARGIN_MS;
     for (const [slot, rows] of this.slots) {
       const start = slot * SLOT_MS;
-      if (since != null && (start >= since || (start + SLOT_MS > since && this.until > since))) continue;
-      for (const { provider, model, tally } of rows.values()) history.book(start, { provider, account: IMPORTED_ACCOUNT, model, tally });
+      if (start >= until || (start + SLOT_MS > until && this.until > until)) continue;
+      for (const { provider, model, tally } of rows.values()) history.book(start, { provider, account: IMPORTED_ACCOUNT, model, tally, imported: true });
     }
     return history;
   }

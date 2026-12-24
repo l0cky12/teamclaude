@@ -11,7 +11,7 @@ import {
   insightsSeries, stackSeries, topModels, fmtUsd, fmtUsdShort, fleetMissingText,
   seriesStats, cacheHitRate, peakBucket, providerRows,
   recordedFrom, insightsDayKey, bucketAt, labelStep, pricedRequests,
-  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears,
+  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, accountKey, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears,
 } from '../src/dashboard.js';
 
 test('the page ships every Insights helper it is tested against', () => {
@@ -19,7 +19,7 @@ test('the page ships every Insights helper it is tested against', () => {
   for (const fn of [fmtTokens, niceCeil, insightsRangeText, insightsChange, insightsBucketLabel, insightsSeries, stackSeries, topModels, fmtUsd, fmtUsdShort, fleetMissingText,
     seriesStats, cacheHitRate, peakBucket, providerRows,
     recordedFrom, insightsDayKey, bucketAt, labelStep, pricedRequests,
-    costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears]) {
+    costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, accountKey, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears]) {
     assert.ok(html.includes(fn.toString()), `${fn.name} not serialized into the page`);
   }
   assert.ok(html.includes('id="page-insights"'), 'the page section');
@@ -131,6 +131,17 @@ test('split by account: colour follows the account\'s place in the config, never
   assert.equal(big.length, 9);
   assert.equal(big[8].label, 'Other');
   assert.deepEqual(big[8].values, [8 + 9, 0]);
+});
+
+test('imported usage stays a series and a row of its own beside an account named "(imported)"', () => {
+  const both = { ...data, scope: 'all', accounts: [
+    { provider: 'anthropic', account: '(imported)', tokens: 30, requests: 3, cost: 3, values: [10, 20] },
+    { provider: 'anthropic', account: '(imported)', imported: true, tokens: 7, requests: 1, cost: 1, values: [7, 0] },
+  ] };
+  const s = insightsSeries(both, 'account', [{ name: '(imported)', provider: 'anthropic' }]);
+  assert.deepEqual(s.map(x => x.values), [[10, 20], [7, 0]]);
+  assert.equal(new Set(s.map(x => x.key)).size, 2);
+  assert.deepEqual(breakdownRows(both, 'account', 'tokens').map(r => r.share), [30 / 37, 7 / 37]);
 });
 
 test('split by token type: four fixed series', () => {

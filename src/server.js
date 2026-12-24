@@ -46,7 +46,7 @@ import { SyncStoreError } from './sync-store.js';
 import { RemovalRefused, serialQueue } from './account-removal.js';
 import { envVar, legacyControlUrl } from './brand.js';
 import { clientAgent, logsAfter, requestPrompt } from './event-log.js';
-import { insightsImported, insightsRange } from './usage-history.js';
+import { insightsImported, insightsImportedBefore, insightsRange } from './usage-history.js';
 import { CLIENTS, CLIENT_IDS, clientStatus, loopbackOrigin, parseClientIds, runClientAction } from './client-connect.js';
 import { fleetInsights, insightsScope, FleetCache } from './fleet-insights.js';
 import { createOpenRouterReader } from './openrouter.js';
@@ -1556,13 +1556,19 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
       // linked instance's own (fleet-insights.js); that one is operator only,
       // like the relay, since it reads the other machines with their keys.
       // `?imported=1` counts the history imported from T3 Code (usage-import.js),
-      // which is otherwise only reported beside the figures.
+      // which is otherwise only reported beside the figures, and
+      // `?importedBefore=` takes only what is older than that, for another
+      // machine summing this one with its own.
       if (req.method === 'GET' && /^\/teamclaude\/insights(\?|$)/.test(req.url || '')) {
         const history = accountManager.usageHistory;
         const imported = insightsImported(req.url);
         const usageImport = await hooks.getUsageImport?.();
-        const body = history?.insights(insightsRange(req.url), { imported: usageImport?.toHistory(history.since), include: imported });
-        if (!body) {
+        const range = insightsRange(req.url);
+        /** @param {number|null} before */
+        const read = before => history.insights(range, {
+          imported: usageImport?.toHistory(before == null ? history.since : Math.min(before, history.since ?? before)), include: imported,
+        });
+        if (!history) {
           res.writeHead(501, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'insights not supported' }));
           return;
@@ -1573,13 +1579,13 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
             res.end(JSON.stringify({ ok: false, error: 'a client key cannot reach linked instances' }));
             return;
           }
-          const fleet = await fleetInsights({ local: body, imported, selfName: instanceName(config), peers: configuredPeers(config), cache: fleetInsightsCache });
+          const fleet = await fleetInsights({ range, local: read, since: history.since, imported, selfName: instanceName(config), peers: configuredPeers(config), cache: fleetInsightsCache });
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify(fleet));
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(body));
+        res.end(JSON.stringify(read(insightsImportedBefore(req.url))));
         return;
       }
 

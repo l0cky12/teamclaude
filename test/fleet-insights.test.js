@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { mergeInsights, fleetInsights, insightsScope, FleetCache } from '../src/fleet-insights.js';
-import { UsageHistory } from '../src/usage-history.js';
+import { UsageHistory, insightsImported, insightsImportedBefore } from '../src/usage-history.js';
 import { UsageImport } from '../src/usage-import.js';
 import { AccountManager } from '../src/account-manager.js';
 import { createProxyServer } from '../src/server.js';
@@ -153,7 +153,7 @@ test('each peer is asked for its own view of the same range, never for everyone\
     throw new Error('timed out');
   };
   const peers = ['ok', 'old', 'badkey', 'wrong', 'html', 'down'].map(name => ({ name, url: 'http://h:1', apiKey: 'k' }));
-  const m = await fleetInsights({ local: desk.insights('90d'), selfName: 'desk', peers, request });
+  const m = await fleetInsights({ range: '90d', local: () => desk.insights('90d'), since: desk.since, selfName: 'desk', peers, request });
   assert.deepEqual(asked, peers.map(p => `${p.name}:insights?range=90d`));
   assert.deepEqual(m.instances.map(i => [i.name, i.state]),
     [['desk', 'ok'], ['ok', 'ok'], ['old', 'outdated'], ['badkey', 'refused'], ['wrong', 'error'], ['html', 'error'], ['down', 'unreachable']]);
@@ -416,7 +416,7 @@ test('fleetInsights with a cache sums what answered and lists the peer still bei
   };
   const cache = new FleetCache({ graceMs: 0 });
   const peers = [{ name: 'quick', url: 'http://h:1', apiKey: 'k' }, { name: 'slow', url: 'http://h:2', apiKey: 'k' }];
-  const m = await fleetInsights({ local: desk.insights('30d'), selfName: 'desk', peers, request, cache });
+  const m = await fleetInsights({ range: '30d', local: () => desk.insights('30d'), since: desk.since, selfName: 'desk', peers, request, cache });
   assert.deepEqual(m.instances.map(i => [i.name, i.state]), [['desk', 'ok'], ['quick', 'ok'], ['slow', 'pending']]);
   assert.equal(m.totals.requests, 1, 'the peer that answered is counted, the one still out is not');
   hang.resolve({ status: 404, body: Buffer.from('{}') });
@@ -451,19 +451,110 @@ test('imported history adds up across machines, and a machine without any adds n
   assert.deepEqual(m.accounts.map(a => [a.account, a.requests]), [['max', 3], ['(imported)', 2]]);
 });
 
-test('peers are asked to count their imported history only when this machine does, and the two answers are kept apart', async () => {
+/**
+ * A machine as its own proxy answers for it: what it recorded, and an import.
+ * @param {number} now
+ * @param {{ began: number|null, imported?: number[] }} what  when it recorded
+ *   its one response, and when the responses in its import were
+ */
+function machine(now, { began, imported }) {
+  let at = began ?? now;
+  const h = new UsageHistory({ now: () => at });
+  if (began != null) h.record({ provider: 'anthropic', account: 'max', model: 'claude-opus-5-5', usage: usage() });
+  at = now;
+  const im = imported && new UsageImport();
+  im?.add((imported ?? []).map((ts, i) => ({ id: `${ts}`.slice(-7) + i, ts, provider: 'anthropic', model: 'claude-opus-5-5', tally: { requests: 1, input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } })), began ?? now);
+  /** @param {number|null} before @param {boolean} include */
+  const insights = (before, include) => h.insights('30d', { imported: im?.toHistory(before == null ? h.since : Math.min(before, h.since ?? before)), include });
+  return {
+    since: h.since,
+    insights,
+    /** @param {string} path */
+    answer: path => ({ status: 200, body: Buffer.from(JSON.stringify(insights(insightsImportedBefore(path), insightsImported(path)))) }),
+  };
+}
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+test('a machine\'s import counts only up to where the first machine began recording', async () => {
   const now = Date.now();
-  const desk = history(now);
-  desk.record({ provider: 'anthropic', account: 'max', model: 'claude-opus-5-5', usage: usage() });
+  // The desk recorded a response ten days ago that ran on the laptop, whose
+  // own proxy began only two days ago: the laptop's import holds it too.
+  const desk = machine(now, { began: now - 10 * DAY });
+  const laptop = machine(now, { began: now - 2 * DAY, imported: [now - 10 * DAY, now - 20 * DAY] });
+  const peers = [{ name: 'laptop', url: 'http://h:1', apiKey: 'k' }];
   /** @type {string[]} */
   const asked = [];
-  const cache = new FleetCache({ graceMs: 0 });
-  const read = (/** @type {boolean} */ imported) => fleetInsights({
-    local: desk.insights('7d'), imported, selfName: 'desk', cache,
-    peers: [{ name: 'server', url: 'http://server', apiKey: 'k' }],
-    request: async (_peer, path) => { asked.push(path); return { status: 200, body: Buffer.from(JSON.stringify(desk.insights('7d'))) }; },
+  /** @param {boolean} imported */
+  const read = imported => fleetInsights({
+    range: '30d', local: before => desk.insights(before, imported), since: desk.since, imported, selfName: 'desk', peers,
+    request: async (_peer, path) => { asked.push(path); return laptop.answer(path); },
   });
-  await read(false);
-  await read(true);
-  assert.deepEqual(asked, ['insights?range=7d', 'insights?range=7d&imported=1']);
+  const counted = await read(true);
+  assert.equal(counted.totals.requests, 3, 'one recorded on each, and the one from before either');
+  assert.deepEqual([counted.imported?.included, counted.imported?.requests], [true, 1]);
+  assert.deepEqual(asked.splice(0), ['insights?range=30d', `insights?range=30d&importedBefore=${desk.since}&imported=1`]);
+
+  const beside = await read(false);
+  assert.equal(beside.totals.requests, 2);
+  assert.deepEqual([beside.imported?.included, beside.imported?.requests], [false, 1], 'the note says what the switch would add');
+
+  // The other way round, it is this machine's import that has to stop early.
+  const m = await fleetInsights({
+    range: '30d', local: before => laptop.insights(before, true), since: laptop.since, imported: true, selfName: 'laptop',
+    peers: [{ name: 'desk', url: 'http://h:2', apiKey: 'k' }], request: async (_peer, path) => desk.answer(path),
+  });
+  assert.equal(m.totals.requests, 3);
+});
+
+test('a machine that cannot be read, or has recorded nothing, does not cut another\'s import short', async () => {
+  const now = Date.now();
+  const desk = machine(now, { began: now - 2 * DAY, imported: [now - 10 * DAY] });
+  const m = await fleetInsights({
+    range: '30d', local: before => desk.insights(before, true), since: desk.since, imported: true, selfName: 'desk',
+    peers: [{ name: 'down', url: 'http://h:1', apiKey: 'k' }, { name: 'new', url: 'http://h:2', apiKey: 'k' }],
+    request: async (peer, path) => {
+      if (peer.name === 'down') throw new Error('timed out');
+      return machine(now, { began: null }).answer(path);
+    },
+  });
+  assert.equal(m.totals.requests, 2);
+});
+
+test('peers are asked twice only when they have an import to limit, and answers of a kind are kept apart', async () => {
+  const now = Date.now();
+  const desk = machine(now, { began: now - 5 * DAY });
+  /** @type {Record<string, ReturnType<typeof machine>>} */
+  const linked = { plain: machine(now, { began: now - DAY }), importer: machine(now, { began: now - 2 * DAY, imported: [now - 20 * DAY] }) };
+  /** @type {string[]} */
+  const asked = [];
+  const cache = new FleetCache({ graceMs: 1000 });
+  /** @param {boolean} imported */
+  const read = imported => fleetInsights({
+    range: '30d', local: before => desk.insights(before, imported), since: desk.since, imported, selfName: 'desk', cache,
+    peers: Object.keys(linked).map(name => ({ name, url: `http://${name}`, apiKey: 'k' })),
+    request: async (peer, path) => { asked.push(`${peer.name}:${path.slice('insights?range=30d'.length)}`); return linked[peer.name].answer(path); },
+  });
+  const limit = `&importedBefore=${desk.since}`;
+  assert.equal((await read(false)).totals.requests, 3);
+  assert.deepEqual(asked.splice(0), ['plain:', 'importer:', `importer:${limit}`]);
+  assert.equal((await read(true)).totals.requests, 4);
+  assert.deepEqual(asked.splice(0), [`importer:${limit}&imported=1`], 'the rest is remembered from the first read');
+});
+
+test('recorded figures do not wait for the note of what was imported', async () => {
+  const now = Date.now();
+  const desk = machine(now, { began: now - 5 * DAY });
+  const importer = machine(now, { began: now - 2 * DAY, imported: [now - 20 * DAY] });
+  /** @param {boolean} imported */
+  const read = imported => fleetInsights({
+    range: '30d', local: before => desk.insights(before, imported), since: desk.since, imported, selfName: 'desk',
+    peers: [{ name: 'importer', url: 'http://h:1', apiKey: 'k' }],
+    request: async (_peer, path) => { if (path.includes('importedBefore')) throw new Error('timed out'); return importer.answer(path); },
+  });
+  const off = await read(false);
+  assert.deepEqual([off.instances[1].state, off.totals.requests, off.imported], ['ok', 2, undefined]);
+  const on = await read(true);
+  assert.deepEqual([on.instances[1].state, on.totals.requests], ['unreachable', 1], 'figures without its import would pass for ones with it');
 });

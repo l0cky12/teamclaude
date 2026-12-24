@@ -6,9 +6,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { UsageHistory } from '../src/usage-history.js';
+import { HISTORY_ROW_CAP, UsageHistory } from '../src/usage-history.js';
 import {
-  IMPORTED_ACCOUNT, UsageImport, UsageImportError, createUsageImportReader, loadT3Usage, loadUsageImport,
+  IMPORTED_ACCOUNT, IMPORT_MARGIN_MS, UsageImport, UsageImportError, createUsageImportReader, loadT3Usage, loadUsageImport,
   readT3Usage, removeUsageImport, saveUsageImport,
 } from '../src/usage-import.js';
 
@@ -80,6 +80,25 @@ test('rows without an id are told apart by what they say', () => {
   assert.equal(responses.length, 2);
 });
 
+test('two models that say the same thing at the same moment are two responses, id or not', () => {
+  const ts = Date.now() - DAY;
+  const { responses, repeats } = readT3Usage(cache({
+    a: { p: 'codex', r: [row({ ts, model: 0, input: 1 }), row({ ts, model: 1, input: 1 })] },
+  }, { models: ['gpt-6-astra', 'gpt-5.6-codex'] }));
+  assert.deepEqual([responses.map(r => r.model), repeats], [['gpt-6-astra', 'gpt-5.6-codex'], 0]);
+});
+
+test('each CLI brings in its own vendor\'s models only, whatever another vendor calls its own', () => {
+  const ts = Date.now() - DAY;
+  const models = ['gpt-6-astra', 'codex-auto-review', 'o5-mini', 'deepseek-chat', 'anthropic/claude-opus-4.8', 'claude-opus-5-5', 'glm-5'];
+  const rows = models.map((_, model) => row({ ts, model, input: model + 1 }));
+  const { responses, skipped } = readT3Usage(cache({ a: { p: 'codex', r: rows }, b: { p: 'claude', r: rows } }, { models }));
+  assert.deepEqual(responses.map(r => [r.provider, r.model]), [
+    ['codex', 'gpt-6-astra'], ['codex', 'codex-auto-review'], ['codex', 'o5-mini'], ['anthropic', 'claude-opus-5-5'],
+  ]);
+  assert.deepEqual(skipped, { 'other vendors\' models': 10 });
+});
+
 test('other providers, other vendors\' models and unreadable rows are left out, and counted', () => {
   const ts = Date.now() - DAY;
   const { responses, skipped } = readT3Usage(cache({
@@ -107,6 +126,25 @@ test('the .changes file replaces the files it names, through its own model list,
   assert.equal(stale.warnings.length, 1);
 });
 
+test('a log T3 has dropped since it wrote the cache is dropped here too, by the order in .changes', () => {
+  const ts = Date.now() - DAY;
+  /** @param {number} output */
+  const file = output => ({ p: 'claude', r: [row({ ts, output, id: `msg_${output}:req` })] });
+  const base = cache({ a: file(1), b: file(2), c: file(3) });
+  /** @param {unknown} order */
+  const read = order => {
+    const { responses, warnings } = readT3Usage(base, { version: 22, baseId: 'base', models: MODELS, sessions: ['s'], files: { b: file(20), d: file(4) }, order });
+    return [responses.map(r => r.tally.output), warnings.length];
+  };
+  // Places 0 to 2 are the cache's own files and 3 the one .changes adds; b is
+  // the newer copy in its old place.
+  assert.deepEqual(read([[3, 1], [0, 2]]), [[4, 1, 20], 0]);
+  assert.deepEqual(read([]), [[], 0], 'every log is gone');
+  for (const bad of ['x', [[0]], [[0, 5]], [[-1, 1]], [[0, 0]], [[0.5, 1]], [null]]) {
+    assert.deepEqual(read(bad), [[1, 20, 3, 4], 1], `${JSON.stringify(bad)}: read them all, and say so`);
+  }
+});
+
 test('a cache of another version is refused, not misread', async t => {
   assert.throws(() => readT3Usage(cache({}, { version: 23 })), UsageImportError);
   assert.throws(() => readT3Usage(null), UsageImportError);
@@ -116,13 +154,13 @@ test('a cache of another version is refused, not misread', async t => {
   await assert.rejects(loadT3Usage(path), UsageImportError);
 });
 
-test('only what came before recording began is taken, to the millisecond', () => {
+test('only what came an hour or more before recording began is taken, to the millisecond', () => {
   const now = Date.now();
   const since = now - DAY;
   const { responses } = readT3Usage(cache({ a: { p: 'claude', r: [
-    row({ ts: since - 1, output: 1, id: 'msg_1:req_1' }),
-    row({ ts: since, output: 10, id: 'msg_2:req_2' }),
-    row({ ts: since + HOUR, output: 100, id: 'msg_3:req_3' }),
+    row({ ts: since - IMPORT_MARGIN_MS - 1, output: 1, id: 'msg_1:req_1' }),
+    row({ ts: since - IMPORT_MARGIN_MS, output: 10, id: 'msg_2:req_2' }),
+    row({ ts: since, output: 100, id: 'msg_3:req_3' }),
   ] } }));
   const imported = new UsageImport();
   const { added, already, recorded } = imported.add(responses, since);
@@ -159,7 +197,7 @@ test('usage the proxy recorded wins when its history turns out to reach further 
     row({ ts: slot + DAY, output: 100, id: 'msg_3:req_3' }),
   ] } })).responses, now - DAY);
   assert.equal(totals(imported, now - DAY, now).output, 111);
-  assert.equal(totals(imported, slot + 2 * MIN, now).output, 1, 'the quarter hour recording began in is the proxy\'s');
+  assert.equal(totals(imported, slot + 2 * MIN + IMPORT_MARGIN_MS, now).output, 1, 'the quarter hour the import has to stop in is left out whole');
   assert.equal(totals(imported, null, now).output, 111, 'with nothing recorded, all of it stands');
 });
 
@@ -203,6 +241,32 @@ test('imported usage is marked as imported, under no real account, and counted o
 
   assert.equal(history.insights('7d').imported, undefined);
   assert.equal(JSON.stringify(history), saved, 'the recorded history itself is never changed');
+});
+
+test('an account someone named "(imported)" keeps its own usage', () => {
+  const now = Date.now();
+  const history = new UsageHistory({ now: () => now });
+  history.record({ provider: 'anthropic', account: IMPORTED_ACCOUNT, model: 'claude-opus-5-5', usage: { input_tokens: 1, output_tokens: 0 } });
+  const imported = new UsageImport();
+  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: now - 3 * DAY, input: 20, id: 'msg_1:req_1' })] } })).responses, now);
+  const d = history.insights('7d', { imported: imported.toHistory(now, { now: () => now }), include: true });
+  assert.deepEqual(d.accounts.map(a => [a.account, a.imported, a.tokens]), [[IMPORTED_ACCOUNT, true, 20], [IMPORTED_ACCOUNT, undefined, 1]]);
+});
+
+test('an import keeps its models and their prices on a day the recorded history filled', () => {
+  const noon = new Date();
+  noon.setDate(noon.getDate() - 2);
+  noon.setHours(12, 0, 0, 0);
+  const since = noon.getTime();
+  let now = since;
+  const history = new UsageHistory({ now: () => now });
+  for (let i = 0; i < HISTORY_ROW_CAP; i++) history.record({ provider: 'anthropic', account: `a${i}`, model: 'claude-opus-5-5', usage: { input_tokens: 1, output_tokens: 0 } });
+  now = Date.now();
+  const imported = new UsageImport();
+  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: since - 5 * HOUR, input: 1_000_000, id: 'msg_1:req_1' })] } })).responses, since);
+  const d = history.insights('7d', { imported: imported.toHistory(since, { now: () => now }), include: true });
+  assert.equal(d.accounts.find(a => a.imported)?.cost, 4);
+  assert.deepEqual([d.models.map(m => m.model), d.cost.unpricedTokens], [['claude-opus-5-5'], 0]);
 });
 
 test('an import survives its file, and a damaged file is an error rather than an empty import', async t => {
