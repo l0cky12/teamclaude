@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { mergeInsights, fleetInsights, insightsScope, FleetCache } from '../src/fleet-insights.js';
 import { UsageHistory } from '../src/usage-history.js';
+import { UsageImport } from '../src/usage-import.js';
 import { AccountManager } from '../src/account-manager.js';
 import { createProxyServer } from '../src/server.js';
 import { setUpstreamProxy, resolveUpstreamProxy, resetUpstreamProxy } from '../src/upstream-proxy.js';
@@ -419,4 +420,50 @@ test('fleetInsights with a cache sums what answered and lists the peer still bei
   assert.deepEqual(m.instances.map(i => [i.name, i.state]), [['desk', 'ok'], ['quick', 'ok'], ['slow', 'pending']]);
   assert.equal(m.totals.requests, 1, 'the peer that answered is counted, the one still out is not');
   hang.resolve({ status: 404, body: Buffer.from('{}') });
+});
+
+/** One imported million Opus 5.5 tokens from three days before `now`. */
+function importedHistory(/** @type {number} */ now, /** @type {string} */ id) {
+  const im = new UsageImport();
+  im.add([{ id, ts: now - 3 * 24 * 60 * 60 * 1000, provider: 'anthropic', model: 'claude-opus-5-5', tally: { requests: 1, input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } }], now);
+  return im;
+}
+
+test('imported history adds up across machines, and a machine without any adds none', () => {
+  const now = Date.now();
+  const opts = (/** @type {string} */ id) => {
+    const h = history(now);
+    h.record({ provider: 'anthropic', account: 'max', model: 'claude-opus-5-5', usage: usage() });
+    return JSON.parse(JSON.stringify(h.insights('7d', { imported: importedHistory(now, id).toHistory(h.since, { now: () => now }), include: true })));
+  };
+  const plain = history(now);
+  plain.record({ provider: 'anthropic', account: 'max', model: 'claude-opus-5-5', usage: usage() });
+  const m = mergeInsights([
+    { name: 'desk', self: true, state: 'ok', data: opts('aaaaaaaa') },
+    { name: 'server', self: false, state: 'ok', data: opts('bbbbbbbb') },
+    { name: 'old', self: false, state: 'ok', data: JSON.parse(JSON.stringify(plain.insights('7d'))) },
+  ]);
+  assert.equal(m.totals.requests, 5);
+  assert.equal(m.imported?.included, true);
+  assert.equal(m.imported?.requests, 2);
+  assert.equal(m.imported?.tokens, 2_000_000);
+  assert.equal(m.imported?.cost, 8);
+  assert.deepEqual(m.accounts.map(a => [a.account, a.requests]), [['max', 3], ['(imported)', 2]]);
+});
+
+test('peers are asked to count their imported history only when this machine does, and the two answers are kept apart', async () => {
+  const now = Date.now();
+  const desk = history(now);
+  desk.record({ provider: 'anthropic', account: 'max', model: 'claude-opus-5-5', usage: usage() });
+  /** @type {string[]} */
+  const asked = [];
+  const cache = new FleetCache({ graceMs: 0 });
+  const read = (/** @type {boolean} */ imported) => fleetInsights({
+    local: desk.insights('7d'), imported, selfName: 'desk', cache,
+    peers: [{ name: 'server', url: 'http://server', apiKey: 'k' }],
+    request: async (_peer, path) => { asked.push(path); return { status: 200, body: Buffer.from(JSON.stringify(desk.insights('7d'))) }; },
+  });
+  await read(false);
+  await read(true);
+  assert.deepEqual(asked, ['insights?range=7d', 'insights?range=7d&imported=1']);
 });

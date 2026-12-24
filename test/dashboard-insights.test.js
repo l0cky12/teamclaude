@@ -11,7 +11,7 @@ import {
   insightsSeries, stackSeries, topModels, fmtUsd, fmtUsdShort, fleetMissingText,
   seriesStats, cacheHitRate, peakBucket, providerRows,
   recordedFrom, insightsDayKey, bucketAt, labelStep, pricedRequests,
-  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears,
+  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears,
 } from '../src/dashboard.js';
 
 test('the page ships every Insights helper it is tested against', () => {
@@ -19,7 +19,7 @@ test('the page ships every Insights helper it is tested against', () => {
   for (const fn of [fmtTokens, niceCeil, insightsRangeText, insightsChange, insightsBucketLabel, insightsSeries, stackSeries, topModels, fmtUsd, fmtUsdShort, fleetMissingText,
     seriesStats, cacheHitRate, peakBucket, providerRows,
     recordedFrom, insightsDayKey, bucketAt, labelStep, pricedRequests,
-    costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears]) {
+    costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears]) {
     assert.ok(html.includes(fn.toString()), `${fn.name} not serialized into the page`);
   }
   assert.ok(html.includes('id="page-insights"'), 'the page section');
@@ -729,4 +729,15 @@ test('months from an earlier year carry it', () => {
   spanning.buckets = dayRun('2025-12-30', 4);
   const across = monthTotals(spanning, 'cost');
   assert.deepEqual(across.map(m => m.label), [new Date(2025, 11, 1).toLocaleDateString([], { month: 'short' }) + ' ’25', new Date(2026, 0, 1).toLocaleDateString([], { month: 'short' })]);
+});
+
+test('imported history: how much of it is in the range, and whether the figures count it', () => {
+  assert.equal(importedText({}), null, 'nothing imported anywhere');
+  assert.equal(importedText(null), null);
+  assert.equal(importedText({ imported: { included: false, requests: 0, tokens: 0, cost: 0, unpricedTokens: 0 } }),
+    'Imported from T3 Code, from before recording began: nothing in this range.');
+  assert.equal(importedText({ imported: { included: false, requests: 3, tokens: 2_000_000, cost: 8, unpricedTokens: 0 } }),
+    'Imported from T3 Code, from before recording began: $8.00 est. API cost, 2.00M tokens. Not counted in the figures on this page.');
+  assert.equal(importedText({ imported: { included: true, requests: 3, tokens: 2_000_000, cost: 0, unpricedTokens: 2_000_000 } }),
+    'Imported from T3 Code, from before recording began: 2.00M tokens, 2.00M of them not priced. Counted in the figures on this page.');
 });

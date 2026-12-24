@@ -58,7 +58,15 @@ import { costAt, priceLookup } from './api-pricing.js';
  *   providers: Series[],
  *   accounts: (Series & { account: string })[],
  *   models: ({ provider: string, model: string, tokens: number, requests: number, cost: number|null, pricedRequests: number } & Tally)[],
+ *   imported?: ImportedSummary,
  * }} Insights
+ */
+/**
+ * The range's share that came from `teamclaude usage import` (usage-import.js)
+ * rather than from traffic. Present only when something was imported, even if
+ * none of it falls in this range. `included` says whether the figures around
+ * it already count it. `since` and `sinceDay` are the first imported response.
+ * @typedef {{ included: boolean, since: number|null, sinceDay: string|null, requests: number, tokens: number, cost: number, unpricedTokens: number }} ImportedSummary
  */
 /**
  * One provider's or account's share of the range: its counts, and per bucket
@@ -219,17 +227,38 @@ export class UsageHistory {
   record({ provider, account, model, usage }) {
     if (!usage || typeof usage !== 'object' || !account) return;
     const tally = tallyOf(/** @type {Record<string, unknown>} */ (usage));
-    const now = this._now();
-    if (this.since == null) this.since = now;
-    const day = dayKey(now);
-    const hour = Math.floor(now / HOUR_MS);
+    this.book(this._now(), { provider: provider || 'unknown', account, model: modelName(model), tally });
+  }
+
+  /**
+   * Add a row to the day and hour `ts` falls in.
+   * @param {number} ts
+   * @param {Row} row
+   */
+  book(ts, { provider, account, model, tally }) {
+    if (this.since == null || ts < this.since) this.since = ts;
+    const day = dayKey(ts);
+    const hour = Math.floor(ts / HOUR_MS);
     // Pruning runs when a write opens a new bucket: that is the only time the
     // retention edge can have moved past something since the last prune.
     const opening = !this.days.has(day) || !this.hours.has(hour);
-    const name = modelName(model);
-    this._add(this._bucket(this.days, day), provider || 'unknown', account, name, tally);
-    this._add(this._bucket(this.hours, hour), provider || 'unknown', account, name, tally);
-    if (opening) this._prune(now);
+    this._add(this._bucket(this.days, day), provider, account, model, tally);
+    this._add(this._bucket(this.hours, hour), provider, account, model, tally);
+    if (opening) this._prune(this._now());
+  }
+
+  /**
+   * This history and another as one new history, leaving both as they were.
+   * @param {UsageHistory} other
+   */
+  plus(other) {
+    const sum = new UsageHistory({ now: this._now });
+    for (const h of [this, other]) {
+      for (const [k, b] of h.days) for (const r of b.values()) sum._add(sum._bucket(sum.days, k), r.provider, r.account, r.model, r.tally);
+      for (const [k, b] of h.hours) for (const r of b.values()) sum._add(sum._bucket(sum.hours, k), r.provider, r.account, r.model, r.tally);
+      if (h.since != null && (sum.since == null || h.since < sum.since)) sum.since = h.since;
+    }
+    return sum;
   }
 
   /**
@@ -363,11 +392,25 @@ export class UsageHistory {
    *
    * `24h` is hourly, over the current hour and the 23 before it. Every other
    * range is daily, today included, and `all` starts on the day recording did.
+   *
+   * `imported` is the history brought in from elsewhere (usage-import.js). The
+   * reply always says how much of it falls in the range, and counts it in the
+   * figures only when `include` is set.
    * @param {string} [range]
+   * @param {{ imported?: UsageHistory|null, include?: boolean }} [opts]
    * @returns {Insights}
    */
-  insights(range = DEFAULT_INSIGHTS_RANGE) {
+  insights(range = DEFAULT_INSIGHTS_RANGE, { imported = null, include = false } = {}) {
     if (!INSIGHTS_RANGES.includes(range)) range = DEFAULT_INSIGHTS_RANGE;
+    if (imported) {
+      const body = (include ? this.plus(imported) : this).insights(range);
+      const part = imported.insights(range);
+      body.imported = {
+        included: include, since: part.since, sinceDay: part.sinceDay, requests: part.totals.requests,
+        tokens: tallyTokens(part.totals), cost: part.cost.total, unpricedTokens: part.cost.unpricedTokens,
+      };
+      return body;
+    }
     const now = this._now();
     this._prune(now);
     /** @type {Bucket[]} */
@@ -533,4 +576,14 @@ export function insightsRange(url) {
   const q = String(url || '').split('?')[1] || '';
   const range = new URLSearchParams(q).get('range');
   return range && INSIGHTS_RANGES.includes(range) ? range : DEFAULT_INSIGHTS_RANGE;
+}
+
+/**
+ * Whether a GET /teamclaude/insights URL asks for the imported history to be
+ * counted in the figures (`imported=1`).
+ * @param {string|undefined} url
+ */
+export function insightsImported(url) {
+  const q = String(url || '').split('?')[1] || '';
+  return new URLSearchParams(q).get('imported') === '1';
 }

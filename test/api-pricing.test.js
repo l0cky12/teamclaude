@@ -56,6 +56,16 @@ test('Grok ids: exact, `-latest`, and dated releases at the model xAI lists', ()
   assert.equal(priceFor('grok', 'gpt-5'), null);
 });
 
+test('the models listed since October 2026 are priced', () => {
+  assert.equal(priceFor('anthropic', 'claude-opus-5-6'), CLAUDE_PRICES['opus-5.6']);
+  assert.equal(priceFor('anthropic', 'claude-sonnet-5-6'), CLAUDE_PRICES['sonnet-5.6']);
+  assert.equal(priceFor('anthropic', 'claude-fable-5-2'), CLAUDE_PRICES['fable-5.2']);
+  assert.equal(priceFor('codex', 'gpt-6.2-sol'), OPENAI_PRICES['gpt-6.2-sol']);
+  assert.equal(priceFor('codex', 'gpt-6.3-astra'), OPENAI_PRICES['gpt-6.3-astra']);
+  assert.deepEqual(OPENAI_PRICES['gpt-5.6-sol'], { input: 5, cacheRead: 0.5, output: 30 });
+  assert.equal(priceFor('codex', 'codex-auto-review'), null, 'OpenAI publishes no price for it');
+});
+
 test('the cost of a tally: each kind at its own rate, per million', () => {
   const t = { input: 1_000_000, output: 1_000_000, cacheRead: 10_000_000, cacheWrite: 2_000_000 };
   // Opus 5.5: $4 in, $20 out, $0.20 cache read, $5 per 5-minute cache write.

@@ -79,17 +79,20 @@ function tokensOf(t) {
 }
 
 /**
- * Ask one peer for its own insights over `range`.
+ * Ask one peer for its own insights over `range`. With `imported` it is asked to
+ * count its imported history too (usage-import.js); one from before that
+ * ignores the parameter, and has none.
  * @param {Peer} peer
  * @param {string} range
+ * @param {boolean} imported
  * @param {typeof peerRequest} request
  * @param {number} timeoutMs
  * @returns {Promise<{ data: Insights|null, state: FleetInstance['state'], error?: string }>}
  */
-async function readPeer(peer, range, request, timeoutMs) {
+async function readPeer(peer, range, imported, request, timeoutMs) {
   let out;
   try {
-    out = await request(peer, 'insights?range=' + encodeURIComponent(range), { timeoutMs });
+    out = await request(peer, 'insights?range=' + encodeURIComponent(range) + (imported ? '&imported=1' : ''), { timeoutMs });
   } catch (err) {
     return { data: null, state: 'unreachable', error: /** @type {Error} */ (err).message };
   }
@@ -143,7 +146,7 @@ export class FleetCache {
    * one, or `pending`. A peer that has just failed is not asked, or waited
    * for, at all until its cooldown is over.
    * @param {Peer} peer
-   * @param {string} range
+   * @param {string} range  what was asked for: answers are kept apart by it
    * @param {(peer: Peer, range: string) => Promise<PeerRead>} fetch  one real read
    * @returns {Promise<PeerRead>}
    */
@@ -192,14 +195,15 @@ export class FleetCache {
 
 /**
  * This machine's insights plus every peer's. Read now, and waited for, unless
- * a `cache` is given (the proxy's own).
- * @param {{ local: Insights, selfName: string, peers: Peer[], request?: typeof peerRequest, timeoutMs?: number, cache?: FleetCache }} opts
+ * a `cache` is given (the proxy's own). `imported` asks the peers to count
+ * their imported history, as `local` must then have done with its own.
+ * @param {{ local: Insights, imported?: boolean, selfName: string, peers: Peer[], request?: typeof peerRequest, timeoutMs?: number, cache?: FleetCache }} opts
  * @returns {Promise<FleetInsights>}
  */
-export async function fleetInsights({ local, selfName, peers, request = peerRequest, timeoutMs = FLEET_PEER_TIMEOUT_MS, cache }) {
+export async function fleetInsights({ local, imported = false, selfName, peers, request = peerRequest, timeoutMs = FLEET_PEER_TIMEOUT_MS, cache }) {
   /** @param {Peer} p */
-  const ask = p => readPeer(p, local.range, request, timeoutMs);
-  const read = await Promise.all(peers.map(p => cache ? cache.read(p, local.range, (q) => ask(q)) : ask(p)));
+  const ask = p => readPeer(p, local.range, imported, request, timeoutMs);
+  const read = await Promise.all(peers.map(p => cache ? cache.read(p, imported ? `${local.range}+imported` : local.range, (q) => ask(q)) : ask(p)));
   return mergeInsights([
     { name: selfName, self: true, state: 'ok', data: local },
     ...peers.map((p, i) => ({ name: p.name, self: false, ...read[i] })),
@@ -243,6 +247,8 @@ export function mergeInsights(parts) {
   /** @type {Map<string, Series & { account: string }>} */
   const accounts = new Map();
   let splitDetail = true;
+  /** @type {import('./usage-history.js').ImportedSummary|undefined} */
+  let imported;
   /** @returns {Omit<Series, 'provider'>} */
   const series = () => ({ tokens: 0, cost: 0, values: zeros(), requestValues: zeros(), costValues: zeros(), requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   /** @type {Map<string, any>} */
@@ -302,6 +308,13 @@ export function mergeInsights(parts) {
     }
     cost.total += inst.cost;
     cost.unpricedTokens += inst.unpricedTokens;
+    if (d.imported && typeof d.imported === 'object') {
+      const im = d.imported;
+      imported ??= { included: local.imported?.included ?? im.included === true, since: null, sinceDay: null, requests: 0, tokens: 0, cost: 0, unpricedTokens: 0 };
+      if (typeof im.since === 'number' && (imported.since == null || im.since < imported.since)) imported.since = im.since;
+      if (typeof im.sinceDay === 'string' && (imported.sinceDay == null || im.sinceDay < imported.sinceDay)) imported.sinceDay = im.sinceDay;
+      for (const k of /** @type {const} */ (['requests', 'tokens', 'cost', 'unpricedTokens'])) imported[k] += num(im[k]);
+    }
 
     // A machine from before the per-provider counts sends a provider's
     // tokens and cost only. Its models have always carried their requests
@@ -381,5 +394,6 @@ export function mergeInsights(parts) {
     scope: 'all',
     instances,
     splitDetail,
+    ...(imported ? { imported } : {}),
   };
 }

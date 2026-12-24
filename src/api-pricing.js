@@ -6,8 +6,8 @@
 // estimate answers is what the same tokens would have cost on a pay-as-you-go
 // API key, so the prices are the providers' published standard-tier rates in
 // USD per million tokens, copied from
-//   https://platform.claude.com/docs/en/about-claude/pricing      (2026-10-29)
-//   https://developers.openai.com/api/docs/pricing                (2026-10-29)
+//   https://platform.claude.com/docs/en/about-claude/pricing      (2026-12-24)
+//   https://developers.openai.com/api/docs/pricing                (2026-12-24)
 //   https://docs.x.ai/docs/models                                 (2026-11-05)
 // They change; a model this table does not know is reported as unpriced
 // rather than guessed at.
@@ -16,6 +16,9 @@
 // per-request rules cannot be applied and the estimate takes the common case:
 //   - Cache writes are priced at the 5-minute rate. Claude Code also writes
 //     1-hour entries, which cost more, so this can read low.
+//   - OpenAI charges more for writing its cache than for plain input on its
+//     newest models. The Codex path counts a cache write as input
+//     (responses-usage.js), so it is priced as input and reads a little low.
 //   - Long-prompt surcharges (Claude Haiku 5.5 over 100K tokens, OpenAI's
 //     flagships over 272K, xAI's models over 200K) are not applied.
 //   - Fast mode, batch, data-residency and regional multipliers are not applied.
@@ -25,9 +28,9 @@
 // are not Anthropic's even when it serves a Claude-named model.
 
 /**
- * USD per million tokens. `cacheWrite` is the 5-minute write; OpenAI does not
- * charge separately for writing its cache, so its rows have none (and the
- * Codex path never reports one anyway: responses-usage.js).
+ * USD per million tokens. `cacheWrite` is the 5-minute write. OpenAI's rows
+ * have none, because the Codex path never reports one: a cache write is
+ * counted as input there (responses-usage.js).
  * @typedef {{ input: number, output: number, cacheRead: number, cacheWrite?: number }} Price
  */
 
@@ -36,10 +39,13 @@
  * @type {Record<string, Price>}
  */
 export const CLAUDE_PRICES = {
+  'fable-5.2': { input: 8, cacheWrite: 10, cacheRead: 0.2, output: 40 },
+  'mythos-5.2': { input: 8, cacheWrite: 10, cacheRead: 0.2, output: 40 },
   'fable-5.1': { input: 10, cacheWrite: 12.5, cacheRead: 0.25, output: 50 },
   'mythos-5.1': { input: 10, cacheWrite: 12.5, cacheRead: 0.25, output: 50 },
   'fable-5': { input: 10, cacheWrite: 12.5, cacheRead: 1, output: 50 },
   'mythos-5': { input: 10, cacheWrite: 12.5, cacheRead: 1, output: 50 },
+  'opus-5.6': { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
   'opus-5.5': { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
   'opus-5': { input: 5, cacheWrite: 6.25, cacheRead: 0.5, output: 25 },
   'opus-4.8': { input: 5, cacheWrite: 6.25, cacheRead: 0.5, output: 25 },
@@ -48,6 +54,7 @@ export const CLAUDE_PRICES = {
   'opus-4.5': { input: 5, cacheWrite: 6.25, cacheRead: 0.5, output: 25 },
   'opus-4.1': { input: 15, cacheWrite: 18.75, cacheRead: 1.5, output: 75 },
   'opus-4': { input: 15, cacheWrite: 18.75, cacheRead: 1.5, output: 75 },
+  'sonnet-5.6': { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 },
   'sonnet-5.5': { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 },
   'sonnet-5': { input: 2, cacheWrite: 2.5, cacheRead: 0.2, output: 10 },
   'sonnet-4.6': { input: 3, cacheWrite: 3.75, cacheRead: 0.3, output: 15 },
@@ -65,12 +72,18 @@ export const CLAUDE_PRICES = {
  * @type {Record<string, Price>}
  */
 export const OPENAI_PRICES = {
+  'gpt-6.3-astra': { input: 8, cacheRead: 0.4, output: 40 },
+  'gpt-6.2-astra': { input: 8, cacheRead: 0.4, output: 40 },
+  'gpt-6.2-sol': { input: 2, cacheRead: 0.1, output: 10 },
+  'gpt-6.2-cyber': { input: 40, cacheRead: 2, output: 200 },
+  'gpt-6-cyber': { input: 20, cacheRead: 2, output: 100 },
+  'gpt-6-rosalind': { input: 10, cacheRead: 1, output: 50 },
   'gpt-6-astra': { input: 10, cacheRead: 1, output: 50 },
   'gpt-6.1-sol': { input: 2, cacheRead: 0.1, output: 10 },
   'gpt-6.1-terra': { input: 1, cacheRead: 0.05, output: 5 },
   'gpt-6-luna': { input: 0.1, cacheRead: 0.01, output: 0.5 },
   'gpt-6-sol': { input: 2, cacheRead: 0.2, output: 10 },
-  'gpt-5.6-sol': { input: 4, cacheRead: 0.4, output: 20 },
+  'gpt-5.6-sol': { input: 5, cacheRead: 0.5, output: 30 },
   'gpt-5.6-terra': { input: 2, cacheRead: 0.2, output: 12 },
   'gpt-5.6-luna': { input: 0.2, cacheRead: 0.02, output: 1.2 },
   'gpt-5.6-cyber': { input: 12.5, cacheRead: 1.25, output: 75 },

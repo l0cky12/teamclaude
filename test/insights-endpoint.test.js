@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { AccountManager } from '../src/account-manager.js';
 import { createProxyServer } from '../src/server.js';
+import { UsageImport } from '../src/usage-import.js';
 import { setUpstreamProxy, resolveUpstreamProxy, resetUpstreamProxy } from '../src/upstream-proxy.js';
 
 test.beforeEach(() => setUpstreamProxy(resolveUpstreamProxy({ upstreamProxy: false }, {})));
@@ -19,8 +20,8 @@ function listen(server) {
 // An upstream that answers a buffered request with one usage object, and a
 // streamed one the way Anthropic does: input and cache at message_start, the
 // final output at message_delta.
-/** @param {any} t */
-async function fixture(t) {
+/** @param {any} t @param {any} [hooks] */
+async function fixture(t, hooks) {
   const upstream = http.createServer(async (req, res) => {
     let body = '';
     for await (const c of req) body += c;
@@ -36,7 +37,7 @@ async function fixture(t) {
   });
   const upstreamPort = await listen(upstream);
   const am = new AccountManager([{ name: 'work', type: 'apikey', apiKey: 'fake' }], 0.98);
-  const proxy = createProxyServer(am, { proxy: {}, upstream: `http://127.0.0.1:${upstreamPort}` });
+  const proxy = createProxyServer(am, { proxy: {}, upstream: `http://127.0.0.1:${upstreamPort}` }, hooks);
   const port = await listen(proxy);
   t.after(() => { proxy.closeAllConnections(); proxy.close(); upstream.closeAllConnections(); upstream.close(); });
   return { am, url: `http://127.0.0.1:${port}` };
@@ -96,4 +97,36 @@ test('a backend account is booked under its host, a Codex one under codex', () =
   assert.deepEqual(d.accounts.map(a => [a.provider, a.account]).sort(),
     [['anthropic', 'main'], ['backend:api.deepseek.com', 'ds'], ['codex', 'cx']]);
   assert.equal(d.totals.requests, 3, 'an index with no account books nothing');
+});
+
+test('imported history is reported beside the figures, and counted in them only when asked', async t => {
+  const imported = new UsageImport();
+  const ts = Date.now() - 3 * 24 * 60 * 60 * 1000;
+  imported.add([{ id: 'aaaaaaaa', ts, provider: 'anthropic', model: 'claude-opus-5-5', tally: { requests: 1, input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } }], Date.now());
+  const { url } = await fixture(t, { getUsageImport: async () => imported });
+  await send(url, { model: 'claude-opus-5-5' });
+  const read = async (/** @type {string} */ q) => (await fetch(`${url}/teamclaude/insights?range=7d${q}`)).json();
+
+  const beside = await read('');
+  assert.equal(beside.totals.requests, 1);
+  assert.equal(beside.imported.included, false);
+  assert.equal(beside.imported.requests, 1);
+  assert.equal(beside.imported.tokens, 1_000_000);
+  assert.equal(beside.imported.cost, 4);
+
+  const counted = await read('&imported=1');
+  assert.equal(counted.totals.requests, 2);
+  assert.equal(counted.imported.included, true);
+  assert.deepEqual(counted.accounts.map((/** @type {any} */ a) => a.account).sort(), ['(imported)', 'work']);
+
+  const again = await read('');
+  assert.deepEqual(again.totals, beside.totals, 'reading it counted did not change the recorded history');
+});
+
+test('without an import the reply has no imported part', async t => {
+  const { url } = await fixture(t);
+  await send(url, { model: 'claude-opus-5-5' });
+  const d = await (await fetch(`${url}/teamclaude/insights?range=7d&imported=1`)).json();
+  assert.equal('imported' in d, false);
+  assert.equal(d.totals.requests, 1);
 });

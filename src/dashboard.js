@@ -4368,6 +4368,25 @@ export function insightsHeadline(data, metric) {
     note: reqs.toLocaleString('en-US') + (reqs === 1 ? ' request' : ' requests') };
 }
 
+// The line under the headlines about history brought in with `teamclaude usage
+// import`: how much of it falls in this range, and whether the figures above
+// count it. Null when nothing was imported on any machine read.
+/**
+ * @param {any} data  a GET /teamclaude/insights reply
+ * @returns {string|null}
+ */
+export function importedText(data) {
+  var m = data && data.imported;
+  if (!m) return null;
+  var from = 'Imported from T3 Code, from before recording began: ';
+  if (!(m.requests > 0)) return from + 'nothing in this range.';
+  var parts = [];
+  if (m.cost > 0) parts.push(fmtUsd(m.cost) + ' est. API cost');
+  parts.push(fmtTokens(m.tokens) + ' tokens');
+  if (m.unpricedTokens > 0) parts.push(fmtTokens(m.unpricedTokens) + ' of them not priced');
+  return from + parts.join(', ') + (m.included ? '. Counted in the figures on this page.' : '. Not counted in the figures on this page.');
+}
+
 // The hero's third figure: where the chosen metric is heading. On days, when
 // the range reaches the 1st of this month (or the day recording began, if
 // that was this month), it is the month projected: the month so far, plus
@@ -5057,7 +5076,7 @@ const SHARED_HELPERS = [
   peerLinkRequest, peerLinkOutcome, peerTestOutcome, linkSelfOptions, linkBackNotice, instanceLink, parseInstanceLink, linkAddMissing,
   accountSyncRequest, accountSyncUser, accountSyncOwnMode, accountSyncMembers, accountSyncLine, peerSyncCell, accountSyncApprovalHref, accountSyncSignInOutcome, accountSyncCancelOutcome, accountSyncOutcome,
   fmtTokens, fmtUsd, fmtUsdShort, niceCeil, insightsRangeText, spansYears, insightsChange, insightsBucketLabel, insightsSeries, stackSeries, seriesStats, recordedFrom, insightsDayKey, bucketAt, labelStep, pricedRequests, cacheHitRate, peakBucket, providerRows, topModels, fleetMissingText,
-  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, insightsPace, monthTotals, calendarGrid, breakdownRows,
+  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, insightsPace, monthTotals, calendarGrid, breakdownRows,
   orDayLabel, openRouterView, openRouterKeyRequest,
   builtinProviders, providersRequest, providerCatalog, providerCatalogNotice, providerTiles, providerSearch,
   providerKindText, backendKeyRequest, backendKeyOutcome, acpRequest, acpFailText, acpPrepareView, agentRowView, commandDisplay,
@@ -6556,13 +6575,14 @@ const PAGE = `<!doctype html>
       <div class="insbar">
         <div id="insScopeWrap" class="insscope" style="display:none"><div id="insScope" class="chips" role="group" aria-label="Machines"></div></div>
         <div id="insRange" class="chips" role="group" aria-label="Range"></div>
+        <div id="insImported" class="chips" role="group" aria-label="Imported history" style="display:none"></div>
         <span id="insStamp" class="insstamp" role="status"></span>
       </div>
       <p class="sub" id="insNote" style="display:none"></p>
       <div id="insBody"></div>
       <details class="insabout">
         <summary>How these figures are made</summary>
-        <p>The API cost is an estimate: what these tokens would cost at the providers' list prices, with cache writes at the 5-minute rate. Third-party backends and unknown models are not priced. Anything marked projected, or drawn with a dashed edge, is a projection from recent full days, not a measurement. Tokens include cache reads and writes. Days follow each proxy's clock; a year of days and the last 48 hours are kept in its state file.</p>
+        <p>The API cost is an estimate: what these tokens would cost at the providers' list prices, with cache writes at the 5-minute rate. Third-party backends and unknown models are not priced. Anything marked projected, or drawn with a dashed edge, is a projection from recent full days, not a measurement. Tokens include cache reads and writes. History imported with <code>teamclaude usage import</code> is usage from before the proxy began recording, read from T3 Code's own records. It is shown under the account name (imported), since T3 Code does not say which account it was, and is counted only while Include imported is on. Days follow each proxy's clock; a year of days and the last 48 hours are kept in its state file.</p>
       </details>
     </section>
 
@@ -9841,6 +9861,9 @@ ${SHARED_HELPERS}
   // the rest. Offered only while it has linked instances, and the default then.
   var INS_SCOPES = [{ key: 'all', label: 'All machines' }, { key: 'local', label: 'This one' }];
   var INS_SCOPE_KEY = 'teamclaude-insights-scope';
+  // Whether the history imported from before recording began is counted.
+  // Offered only when a reply says there is some; off until chosen.
+  var INS_IMPORTED_KEY = 'teamclaude-insights-imported';
   // The page is built around two numbers. The headline picked is the one
   // every chart draws, and is remembered: someone who reads the page for the
   // cost should not have to pick it again on every visit.
@@ -9853,7 +9876,7 @@ ${SHARED_HELPERS}
   // Rows "Where it went" draws; the Table view has every one.
   var INS_BY_ROWS = 8;
   var INSIGHTS_REFRESH_MS = 60 * 1000;
-  var ins = { cache: Object.create(null), retry: null, okAt: 0, charts: [], hidden: Object.create(null), range: '30d', split: 'provider', scope: localStorage.getItem(INS_SCOPE_KEY) === 'local' ? 'local' : 'all', metric: localStorage.getItem(INS_METRIC_KEY) === 'tokens' ? 'tokens' : 'cost', view: 'daily', by: 'model', focus: null, focusables: Object.create(null), dataText: '', linked: 0, asked: '', data: null, error: null, missing: false, pending: false, at: 0, inFlight: false, tables: Object.create(null), chips: [], drawn: '' };
+  var ins = { cache: Object.create(null), retry: null, okAt: 0, charts: [], hidden: Object.create(null), range: '30d', split: 'provider', scope: localStorage.getItem(INS_SCOPE_KEY) === 'local' ? 'local' : 'all', imported: localStorage.getItem(INS_IMPORTED_KEY) === '1', metric: localStorage.getItem(INS_METRIC_KEY) === 'tokens' ? 'tokens' : 'cost', view: 'daily', by: 'model', focus: null, focusables: Object.create(null), dataText: '', linked: 0, asked: '', data: null, error: null, missing: false, pending: false, at: 0, inFlight: false, tables: Object.create(null), chips: [], drawn: '' };
 
   // The scope the page draws: "all" needs this machine to have linked instances.
   function insightsScope() {
@@ -9869,16 +9892,20 @@ ${SHARED_HELPERS}
   var insTip = null;
   var insGrad = 0;
 
-  // What a reply is kept under: which machine's page this is (peer), the range
-  // and the scope. A range already read is drawn from here the moment its chip
-  // is pressed, and read again behind it.
-  function insightsKey(range, scope) {
-    return (peer || '') + '|' + range + '|' + scope;
+  // What the page is asking for: a reply to anything else is not drawn.
+  function insightsWant() {
+    return ins.range + '|' + insightsScope() + (ins.imported ? '|imported' : '');
+  }
+  // What a reply is kept under: which machine's page this is (peer) and what was
+  // asked for. A range already read is drawn from here the moment its chip is
+  // pressed, and read again behind it.
+  function insightsKey(want) {
+    return (peer || '') + '|' + want;
   }
   // Draw what is kept for the range and scope now chosen, if anything is:
   // otherwise the chart on screen stays, dimmed, until the reply comes.
   function showKeptInsights() {
-    var kept = ins.cache[insightsKey(ins.range, insightsScope())];
+    var kept = ins.cache[insightsKey(insightsWant())];
     if (kept && kept.d) {
       ins.data = kept.d;
       ins.dataText = kept.text;
@@ -9919,6 +9946,16 @@ ${SHARED_HELPERS}
       scope.appendChild(b);
       ins.chips.push({ group: 'scope', key: o.key, btn: b });
     });
+    var imported = button('chip', 'Include imported', function () {
+      ins.imported = !ins.imported;
+      localStorage.setItem(INS_IMPORTED_KEY, ins.imported ? '1' : '0');
+      showKeptInsights();
+      markInsightsChips();
+      renderInsights();
+      pollInsights(true);
+    });
+    document.getElementById('insImported').appendChild(imported);
+    ins.chips.push({ group: 'imported', key: true, btn: imported });
     markInsightsChips();
     if (typeof window !== 'undefined' && window.addEventListener) {
       // A tap's reading stays until a tap somewhere that is not a chart.
@@ -9939,8 +9976,9 @@ ${SHARED_HELPERS}
 
   function markInsightsChips() {
     document.getElementById('insScopeWrap').style.display = ins.linked > 0 ? '' : 'none';
+    document.getElementById('insImported').style.display = ins.data && ins.data.imported ? '' : 'none';
     ins.chips.forEach(function (c) {
-      var on = c.group === 'range' ? c.key === ins.range : c.key === insightsScope();
+      var on = c.group === 'range' ? c.key === ins.range : c.group === 'imported' ? ins.imported : c.key === insightsScope();
       c.btn.className = on ? 'chip sel' : 'chip';
       c.btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
@@ -9959,10 +9997,10 @@ ${SHARED_HELPERS}
     if (ins.chips.length) markInsightsChips();
   }
 
-  // Ask for one range and scope. The reply is kept either way; whether it is
-  // drawn is the caller's business.
-  function fetchInsights(range, scope) {
-    var url = '/teamclaude/insights?range=' + encodeURIComponent(range);
+  // Ask for one range and scope, counting imported history or not. The reply is
+  // kept either way; whether it is drawn is the caller's business.
+  function fetchInsights(range, scope, imported) {
+    var url = '/teamclaude/insights?range=' + encodeURIComponent(range) + (imported ? '&imported=1' : '');
     return fetch(scope === 'all' ? url + '&scope=all' : at(url), { headers: { 'x-api-key': localStorage.getItem(KEY) || '' } });
   }
 
@@ -9981,7 +10019,7 @@ ${SHARED_HELPERS}
   function pollInsights(force) {
     var scope = insightsScope();
     if (ins.inFlight || (scope === 'local' && peer && !peerChecked)) return;
-    var want = ins.range + '|' + scope;
+    var want = insightsWant();
     // Throttled by when it last ASKED, not when it last succeeded: a proxy that
     // answers 404 or 500 would otherwise be asked again on every status poll.
     // A different range or scope from the last ask is asked for at once.
@@ -9989,10 +10027,9 @@ ${SHARED_HELPERS}
     ins.at = Date.now();
     ins.asked = want;
     ins.inFlight = true;
-    var range = ins.range;
-    var key = insightsKey(range, scope);
+    var key = insightsKey(want);
     clearTimeout(ins.retry);
-    fetchInsights(range, scope)
+    fetchInsights(ins.range, scope, ins.imported)
       .then(function (res) {
         if (res.status === 401 || res.status === 403) { localStorage.removeItem(KEY); showKeybox(); return null; }
         // A linked instance on an older proxy has no history to read.
@@ -10004,9 +10041,9 @@ ${SHARED_HELPERS}
         if (d) {
           var kept = keepInsights(key, d);
           if (insightsPending(d)) ins.retry = setTimeout(function () { if (currentPage === 'insights') pollInsights(true); }, INSIGHTS_PENDING_MS);
-          // A reply for a range or scope the page has since left is kept but
-          // not drawn; the finally below asks for the one it is on now.
-          if (d.range !== ins.range || (d.scope === 'all') !== (insightsScope() === 'all')) return;
+          // A reply to what the page has since left is kept but not drawn; the
+          // finally below asks for what it is on now.
+          if (want !== insightsWant()) return;
           // The minute's refresh usually brings back what is on screen; a
           // redraw then would only drop the tooltip being read.
           ins.okAt = kept.at;
@@ -10023,7 +10060,7 @@ ${SHARED_HELPERS}
       .catch(function (e) { ins.error = e.message; ins.pending = false; renderInsights(); })
       .finally(function () {
         ins.inFlight = false;
-        if (ins.range + '|' + insightsScope() !== want) pollInsights(true);
+        if (insightsWant() !== want) pollInsights(true);
       });
   }
 
@@ -11124,6 +11161,8 @@ ${SHARED_HELPERS}
 
     // The four figures, then the chosen one over time beside where it went.
     kpiTiles(body, d, metric);
+    var imported = importedText(d);
+    if (imported) body.appendChild(el('p', 'sub', imported));
     if (hourly) drawHours(body, d, from);
     var main = el('div', 'insmain');
     body.appendChild(main);
