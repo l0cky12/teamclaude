@@ -3886,6 +3886,13 @@ export function accountKey(a) {
   return (a.imported ? 'imported:' : '') + a.provider + '/' + a.account;
 }
 
+// What the page calls such a row. The name an import carries looks like an
+// account's and someone may have one by it, so it is never shown.
+/** @param {any} a  one of an insights reply's `accounts` */
+export function accountLabel(a) {
+  return a.imported ? 'Imported from T3 Code' : a.account;
+}
+
 // The series the timeline stacks for one "split by" choice, bottom first, each
 // with its colour as a CSS variable so the theme decides the shade.
 //
@@ -3945,7 +3952,7 @@ export function insightsSeries(data, split, accounts, metric) {
     // Every machine at once: the accounts only a linked machine has come
     // after this one's, by name, so they too keep a colour across ranges.
     if (data.scope === 'all') {
-      (data.accounts || []).map(accountKey)
+      (data.accounts || []).filter(function (/** @type {any} */ a) { return !a.imported; }).map(accountKey)
         .filter(function (/** @type {string} */ k) { return known.indexOf(k) < 0; })
         .sort()
         .forEach(function (/** @type {string} */ k) { known.push(k); });
@@ -3954,9 +3961,17 @@ export function insightsSeries(data, split, accounts, metric) {
     var bySlot = {};
     /** @type {{ key: string, label: string, color: string, values: number[], total: number }|null} */
     var other = null;
+    // Imported usage belongs to no account, so it is one series beside them,
+    // whatever the provider, and takes none of their colours.
+    /** @type {{ key: string, label: string, color: string, values: number[], total: number }|null} */
+    var brought = null;
     (data.accounts || []).forEach(function (/** @type {any} */ a) {
       var slot = known.indexOf(accountKey(a));
-      if (slot >= 0 && slot < 8) {
+      if (a.imported) {
+        if (!brought) brought = { key: 'imported', label: accountLabel(a), color: 'var(--is-imported)', values: zeros(), total: 0 };
+        for (var j = 0; j < n; j++) brought.values[j] += pick(a)[j] || 0;
+        brought.total += tot(a);
+      } else if (slot >= 0 && slot < 8) {
         bySlot[slot] = { key: accountKey(a), label: a.account, color: 'var(--is' + (slot + 1) + ')', values: pick(a).slice(), total: tot(a) };
       } else {
         if (!other) other = { key: 'other', label: 'Other', color: 'var(--dim)', values: zeros(), total: 0 };
@@ -3966,6 +3981,7 @@ export function insightsSeries(data, split, accounts, metric) {
     });
     Object.keys(bySlot).map(Number).sort(function (x, y) { return x - y; }).forEach(function (s) { out.push(bySlot[s]); });
     if (other) out.push(other);
+    if (brought) out.push(brought);
     return out;
   }
   /** @type {Record<string, { key: string, label: string, color: string, values: number[], total: number, members: number }>} */
@@ -4663,7 +4679,7 @@ export function breakdownRows(data, by, metric) {
       var cost = costOf(a, a.provider);
       // A fleet sum missing a machine's per-bucket cost would draw its share as nothing.
       var series = byCost ? (cost != null && d.splitDetail !== false ? a.costValues : null) : a.values;
-      add(accountKey(a), a.account, groupLabel(a.provider), 'var(--ip-' + providerTone(a.provider) + ')', a, cost, Array.isArray(series) ? series : null);
+      add(accountKey(a), accountLabel(a), groupLabel(a.provider), 'var(--ip-' + providerTone(a.provider) + ')', a, cost, Array.isArray(series) ? series : null);
     });
   } else if (by === 'machine') {
     (d.instances || []).forEach(function (/** @type {any} */ m, /** @type {number} */ i) {
@@ -5083,7 +5099,7 @@ const SHARED_HELPERS = [
   peerLinkRequest, peerLinkOutcome, peerTestOutcome, linkSelfOptions, linkBackNotice, instanceLink, parseInstanceLink, linkAddMissing,
   accountSyncRequest, accountSyncUser, accountSyncOwnMode, accountSyncMembers, accountSyncLine, peerSyncCell, accountSyncApprovalHref, accountSyncSignInOutcome, accountSyncCancelOutcome, accountSyncOutcome,
   fmtTokens, fmtUsd, fmtUsdShort, niceCeil, insightsRangeText, spansYears, insightsChange, insightsBucketLabel, insightsSeries, stackSeries, seriesStats, recordedFrom, insightsDayKey, bucketAt, labelStep, pricedRequests, cacheHitRate, peakBucket, providerRows, topModels, fleetMissingText,
-  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, accountKey, insightsPace, monthTotals, calendarGrid, breakdownRows,
+  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, accountKey, accountLabel, insightsPace, monthTotals, calendarGrid, breakdownRows,
   orDayLabel, openRouterView, openRouterKeyRequest,
   builtinProviders, providersRequest, providerCatalog, providerCatalogNotice, providerTiles, providerSearch,
   providerKindText, backendKeyRequest, backendKeyOutcome, acpRequest, acpFailText, acpPrepareView, agentRowView, commandDisplay,
@@ -5140,7 +5156,7 @@ const PAGE = `<!doctype html>
        colour-blind readers. */
     --ip-claude: #d95926; --ip-codex: #199e70; --ip-grok: #2c8fa8; --ip-backend: #9085e9;
     --ik-cacheRead: #3987e5; --ik-cacheWrite: #c98500; --ik-input: #d55181; --ik-output: #008300;
-    --is1: #3987e5; --is2: #d95926; --is3: #199e70; --is4: #c98500; --is5: #d55181; --is6: #008300; --is7: #9085e9; --is8: #e66767;
+    --is1: #3987e5; --is2: #d95926; --is3: #199e70; --is4: #c98500; --is5: #d55181; --is6: #008300; --is7: #9085e9; --is8: #e66767; --is-imported: #45c4d6;
     --igrid: #22262b; --iaxis: #3a4048;
   }
   :root[data-theme="light"] {
@@ -5152,7 +5168,7 @@ const PAGE = `<!doctype html>
     --claude: #b8572f; --codex: #0b7d5f; --grok: #1f6f86; --backend: #7a52cc;
     --ip-claude: #eb6834; --ip-codex: #1baf7a; --ip-grok: #3aa3bd; --ip-backend: #6250d6;
     --ik-cacheRead: #2a78d6; --ik-cacheWrite: #eda100; --ik-input: #e87ba4; --ik-output: #008300;
-    --is1: #2a78d6; --is2: #eb6834; --is3: #1baf7a; --is4: #eda100; --is5: #e87ba4; --is6: #008300; --is7: #6250d6; --is8: #e34948;
+    --is1: #2a78d6; --is2: #eb6834; --is3: #1baf7a; --is4: #eda100; --is5: #e87ba4; --is6: #008300; --is7: #6250d6; --is8: #e34948; --is-imported: #0c8798;
     --igrid: #eceee9; --iaxis: #c9cdc6;
   }
   * { box-sizing: border-box; margin: 0; }

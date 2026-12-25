@@ -101,6 +101,45 @@ test('an import or an undo waits for the one that is running, and a preview does
   assert.equal(f.run('undo').status, 0);
 });
 
+test('a response that ran for days before it was recorded is not imported as well', async t => {
+  const f = await fixture(t);
+  await writeFile(f.state, JSON.stringify({ usageHistory: { v: 1, since: f.since, firstStart: f.since - DAY, days: {}, hours: {} } }));
+  const out = f.run('import', '--from', f.cache).stdout;
+  assert.match(out, /2 responses came after that/);
+  assert.match(out, /Would import:[\s\S]*Claude\s+1 responses/);
+});
+
+test('with nothing recorded, importing the same cache again changes nothing', async t => {
+  const f = await fixture(t);
+  await rm(f.state);
+  const first = f.run('import', '--from', f.cache, '--apply');
+  assert.match(first.stdout, /has no recorded usage[\s\S]*Imported:[\s\S]*3 responses/);
+  const saved = await readFile(f.imported, 'utf8');
+  // As if that had been run four days ago: then the newest response was yet to come.
+  const four = JSON.parse(saved);
+  four.until = f.since + DAY - 1;
+  await writeFile(f.imported, JSON.stringify(four));
+  const again = f.run('import', '--from', f.cache, '--apply');
+  assert.match(again.stdout, /1 responses came after that[\s\S]*Nothing new to import/);
+  assert.equal(await readFile(f.imported, 'utf8'), JSON.stringify(four));
+});
+
+test('a response the import held cannot tell from recorded ones is left out and said to be', async t => {
+  const f = await fixture(t);
+  assert.equal(f.run('import', '--from', f.cache, '--apply').status, 0);
+  // An older state file is put back: recording began 3 days sooner, ten
+  // minutes into a quarter hour plus the margin.
+  const slot = 15 * 60 * 1000;
+  const edge = Math.floor((f.since - 3 * DAY) / slot) * slot + 10 * 60 * 1000;
+  await writeFile(f.state, JSON.stringify({ usageHistory: { v: 1, since: edge + 60 * 60 * 1000, days: {}, hours: {} } }));
+  /** @param {number} ts @param {string} id */
+  const row = (ts, id) => [ts, 0, 0, 1, 0, 0, 0, 0, id, null, 0, null, null, 0, 1];
+  await writeFile(f.cache, JSON.stringify({ version: 22, baseId: 'b', models: ['claude-opus-5-5'], sessions: ['s'], files: { '/x.jsonl': { p: 'claude', t: [], r: [row(edge - 1, 'msg_8:r'), row(edge - DAY, 'msg_9:r')] } } }));
+  const out = f.run('import', '--from', f.cache).stdout;
+  assert.match(out, /1 are too close to that for the import held to tell apart/);
+  assert.match(out, /Would import:[\s\S]*Claude\s+1 responses/);
+});
+
 test('a cache that cannot be read, or a mistyped command, fails and saves nothing', async t => {
   const f = await fixture(t);
   const filesBefore = (await readdir(f.dir)).sort();

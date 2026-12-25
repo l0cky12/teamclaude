@@ -9,6 +9,7 @@ import net from 'node:net';
 import { createDefaultConfig, loadOrCreateConfig, loadConfig, loadConfigPersistingIds, saveConfig, atomicConfigUpdate, withConfigLock, getConfigPath, getCrashLogPath, getQuotaSeriesPath, getStatePath, getUsageImportPath, loadState, createStatePersister } from './config.js';
 import { loadQuotaSeries, saveQuotaSeries } from './quota-series.js';
 import { fmtTokens } from './dashboard.js';
+import { savedCoversFrom } from './usage-history.js';
 import { UsageImport, UsageImportError, createUsageImportReader, defaultT3CachePath, loadT3Usage, loadUsageImport, removeUsageImport, saveUsageImport } from './usage-import.js';
 import { installCrashHandlers } from './crash-log.js';
 import { stormRampSettings, AccountManager, distributionMode, accountRouting, isLongLived } from './account-manager.js';
@@ -3210,10 +3211,10 @@ async function probeCommand() {
  * What an import amounts to, for the terminal: when it runs from and to, and
  * its responses, tokens and estimated API cost by provider and model.
  * @param {UsageImport} imported
- * @param {number|null} since  when recording began
+ * @param {number|null} coversFrom  where the recorded history covers from
  */
-function describeImport(imported, since) {
-  const all = imported.toHistory(since).insights('all');
+function describeImport(imported, coversFrom) {
+  const all = imported.toHistory(coversFrom).insights('all');
   /** @param {{ requests: number, tokens: number, cost: number|null }} r */
   const figures = r => `${r.requests.toLocaleString('en-US').padStart(8)} responses ${fmtTokens(r.tokens).padStart(8)} tokens  ${r.cost == null ? 'no price' : '$' + r.cost.toFixed(2)}`;
   const lines = [`  From ${all.sinceDay ?? '-'}, days by this machine's clock`];
@@ -3242,11 +3243,10 @@ async function usageCommand() {
     return;
   }
 
-  const recordedSince = (await loadState())?.usageHistory?.since;
-  const since = typeof recordedSince === 'number' ? recordedSince : null;
+  const recorded = savedCoversFrom((await loadState())?.usageHistory);
   if (sub === undefined) {
     const held = await loadUsageImport(path);
-    console.log(held ? `Imported from T3 Code:\n${describeImport(held, since)}` : 'No usage has been imported.');
+    console.log(held ? `Imported from T3 Code:\n${describeImport(held, recorded)}` : 'No usage has been imported.');
     console.log(`\n${USAGE_COMMAND_HELP}`);
     return;
   }
@@ -3255,31 +3255,36 @@ async function usageCommand() {
   const found = await loadT3Usage(source);
   const merge = async () => {
     const imported = await loadUsageImport(path) ?? new UsageImport();
-    const result = imported.add(found.responses, since ?? Date.now());
+    const until = imported.limit(recorded);
+    const result = imported.add(found.responses, until);
     if (values.apply && result.added.length) await saveUsageImport(path, imported);
-    return result;
+    return { ...result, until };
   };
   // Another import between the read and the write would be lost, so a saving
   // one holds the lock over both. A preview writes nothing, a lock included.
-  const { added, already, recorded } = await (values.apply ? withUsageImportLock(path, merge) : merge());
+  const { added, already, recorded: late, straddling, until } = await (values.apply ? withUsageImportLock(path, merge) : merge());
   /** @param {number} n */
   const n = n => n.toLocaleString('en-US');
   console.log(`Reading ${source}`);
   for (const w of found.warnings) console.log(`  Note: ${w}`);
-  if (since == null) {
-    console.log(`${getStatePath()} has no recorded usage, so everything up to now counts as earlier.`);
+  /** @param {number} t */
+  const at = t => new Date(t).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  if (recorded == null) {
+    console.log(`${getStatePath()} has no recorded usage. Until it has, importing takes what is from before ${at(until)}.`);
     console.log('  If this machine\'s proxy has some, set TEAMCLAUDE_CONFIG to the config it uses.');
+    console.log(`  ${n(late)} responses came after that and are left out`);
   } else {
-    console.log(`Recording began ${new Date(since).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })} (${getStatePath()})`);
+    console.log(`Recorded usage covers from ${at(recorded)} (${getStatePath()})`);
+    console.log(`  ${n(late)} responses came after that, or within the hour before it, and are left out`);
   }
-  console.log(`  ${n(recorded)} responses came after that, or within the hour before it, and are left out`);
+  if (straddling) console.log(`  ${n(straddling)} are too close to that for the import held to tell apart, and are left out`);
   if (already) console.log(`  ${n(already)} were imported before`);
   for (const [why, k] of Object.entries(found.skipped)) console.log(`  ${n(k)} rows not imported (${why})`);
   if (!added.length) { console.log('\nNothing new to import.'); return; }
 
   const fresh = new UsageImport();
-  fresh.add(added, since ?? Date.now());
-  console.log(`\n${values.apply ? 'Imported' : 'Would import'}:\n${describeImport(fresh, since)}`);
+  fresh.add(added, until);
+  console.log(`\n${values.apply ? 'Imported' : 'Would import'}:\n${describeImport(fresh, recorded)}`);
   if (!values.apply) { console.log('\nThis was a preview; nothing was saved. Add --apply to save it.'); return; }
   console.log(`\nSaved to ${path}. A running proxy picks it up by itself.\nRemove it with: teamclaude usage undo`);
 }

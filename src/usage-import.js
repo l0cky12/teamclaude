@@ -282,45 +282,63 @@ export class UsageImport {
   }
 
   /**
-   * Take in the responses from before `since`, the moment recording began (less
-   * the margin), that are not in already. Nothing is ever taken out, so importing again
-   * after T3 has dropped its oldest rows keeps them here.
-   * @param {ImportedResponse[]} responses
-   * @param {number} since
-   * @returns {{ added: ImportedResponse[], already: number, recorded: number }}
-   *   `recorded` is how many came too late for that and were left out
+   * The moment to import up to, given where the recorded history covers from
+   * (UsageHistory.coversFrom). With nothing recorded, the first import settles
+   * it and later ones keep to it, so that importing again brings in no more.
+   * @param {number|null} coversFrom
+   * @param {{ now?: () => number }} [opts]
    */
-  add(responses, since) {
-    const until = since - IMPORT_MARGIN_MS;
+  limit(coversFrom, { now = Date.now } = {}) {
+    return coversFrom != null ? coversFrom - IMPORT_MARGIN_MS : this.until || now() - IMPORT_MARGIN_MS;
+  }
+
+  /**
+   * Take in the responses from before `until` (see `limit`) that are not in
+   * already. Nothing is ever taken out, so importing again after T3 has
+   * dropped its oldest rows keeps them here.
+   *
+   * Once the import reaches past `until`, the slot `until` falls in may mix
+   * both sides of it, and toHistory() leaves the whole slot out. What would go
+   * in it is not taken either, or it would be reported and never counted.
+   * @param {ImportedResponse[]} responses
+   * @param {number} until
+   * @returns {{ added: ImportedResponse[], already: number, recorded: number, straddling: number }}
+   *   `recorded` is how many are not from before `until`, `straddling` how
+   *   many are but share a slot with it
+   */
+  add(responses, until) {
+    const whole = this.until > until ? Math.floor(until / SLOT_MS) * SLOT_MS : until;
     /** @type {ImportedResponse[]} */
     const added = [];
     let already = 0;
     let recorded = 0;
+    let straddling = 0;
     for (const r of responses) {
       if (r.ts >= until) { recorded++; continue; }
+      if (r.ts >= whole) { straddling++; continue; }
       if (this.ids.has(r.id)) { already++; continue; }
       this.ids.add(r.id);
       this._add(Math.floor(r.ts / SLOT_MS), r.provider, r.model, r.tally);
       added.push(r);
     }
     if (added.length) this.until = Math.max(this.until, until);
-    return { added, already, recorded };
+    return { added, already, recorded, straddling };
   }
 
   /**
    * The import as a usage history, on this process's local days, for
    * UsageHistory.insights() to count or to report beside its own.
    *
-   * `since` is when the recorded history began, on this proxy or on any other
-   * it is summed with. It can be earlier than it was at import (a state file
+   * `coversFrom` is where the recorded history covers from, on this proxy or on
+   * any other it is summed with. It can be earlier than it was at import (a state file
    * restored from a backup, a linked machine that began sooner), and what a
    * proxy has recorded wins: a slot it may cover any part of is left out.
-   * @param {number|null} since
+   * @param {number|null} coversFrom
    * @param {{ now?: () => number }} [opts]
    */
-  toHistory(since, { now = Date.now } = {}) {
+  toHistory(coversFrom, { now = Date.now } = {}) {
     const history = new UsageHistory({ now });
-    const until = since == null ? Infinity : since - IMPORT_MARGIN_MS;
+    const until = coversFrom == null ? Infinity : coversFrom - IMPORT_MARGIN_MS;
     for (const [slot, rows] of this.slots) {
       const start = slot * SLOT_MS;
       if (start >= until || (start + SLOT_MS > until && this.until > until)) continue;

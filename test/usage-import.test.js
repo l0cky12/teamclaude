@@ -163,7 +163,7 @@ test('only what came an hour or more before recording began is taken, to the mil
     row({ ts: since, output: 100, id: 'msg_3:req_3' }),
   ] } }));
   const imported = new UsageImport();
-  const { added, already, recorded } = imported.add(responses, since);
+  const { added, already, recorded } = imported.add(responses, imported.limit(since));
   assert.deepEqual([added.length, already, recorded], [1, 0, 2]);
   assert.equal(totals(imported, since, now).output, 1);
 });
@@ -175,14 +175,14 @@ test('a second import adds nothing, and one after T3 dropped its old rows takes 
   const fork = row({ ts: since - DAY, model: GPT, session: 1, input: 3, id: codexId('s1', 'resp_1') });
   const late = row({ ts: since - DAY, output: 5, id: 'msg_9:req_9' });
   const imported = new UsageImport();
-  imported.add(readT3Usage(cache({ a: { p: 'codex', r: [parent] }, b: { p: 'codex', r: [fork] } })).responses, since);
+  imported.add(readT3Usage(cache({ a: { p: 'codex', r: [parent] }, b: { p: 'codex', r: [fork] } })).responses, imported.limit(since));
   const before = JSON.stringify(imported);
-  const again = imported.add(readT3Usage(cache({ a: { p: 'codex', r: [parent] }, b: { p: 'codex', r: [fork] } })).responses, since);
+  const again = imported.add(readT3Usage(cache({ a: { p: 'codex', r: [parent] }, b: { p: 'codex', r: [fork] } })).responses, imported.limit(since));
   assert.deepEqual([again.added.length, again.already], [0, 1]);
   assert.equal(JSON.stringify(imported), before);
 
   // The parent's rows are gone; the fork's copy of them is not a new response.
-  const pruned = imported.add(readT3Usage(cache({ b: { p: 'codex', r: [fork] }, c: { p: 'claude', r: [late] } })).responses, since);
+  const pruned = imported.add(readT3Usage(cache({ b: { p: 'codex', r: [fork] }, c: { p: 'claude', r: [late] } })).responses, imported.limit(since));
   assert.deepEqual([pruned.added.length, pruned.already], [1, 1]);
   assert.deepEqual(totals(imported, since, now), { requests: 2, input: 3, output: 5, cacheRead: 0, cacheWrite: 0 });
 });
@@ -195,10 +195,42 @@ test('usage the proxy recorded wins when its history turns out to reach further 
     row({ ts: slot - 1, output: 1, id: 'msg_1:req_1' }),
     row({ ts: slot + MIN, output: 10, id: 'msg_2:req_2' }),
     row({ ts: slot + DAY, output: 100, id: 'msg_3:req_3' }),
-  ] } })).responses, now - DAY);
+  ] } })).responses, imported.limit(now - DAY));
   assert.equal(totals(imported, now - DAY, now).output, 111);
   assert.equal(totals(imported, slot + 2 * MIN + IMPORT_MARGIN_MS, now).output, 1, 'the quarter hour the import has to stop in is left out whole');
   assert.equal(totals(imported, null, now).output, 111, 'with nothing recorded, all of it stands');
+});
+
+test('with nothing recorded the first import settles where to stop, until recording begins', () => {
+  const now = Date.now();
+  const rows = readT3Usage(cache({ a: { p: 'claude', r: [
+    row({ ts: now - 2 * HOUR, output: 1, id: 'msg_1:req_1' }),
+    row({ ts: now + HOUR, output: 10, id: 'msg_2:req_2' }),
+  ] } })).responses;
+  const imported = new UsageImport();
+  const later = () => now + DAY;
+  assert.equal(imported.add(rows, imported.limit(null, { now: () => now })).added.length, 1);
+  const before = JSON.stringify(imported);
+  assert.equal(imported.add(rows, imported.limit(null, { now: later })).added.length, 0, 'a day later, the same cache');
+  assert.equal(JSON.stringify(imported), before);
+  assert.equal(imported.add(rows, imported.limit(now + DAY)).added.length, 1, 'recording began after it');
+});
+
+test('what add() takes is what toHistory() counts, also once recording covers more than it did', () => {
+  const now = Date.now();
+  const slot = Math.floor((now - 5 * DAY) / (15 * MIN)) * 15 * MIN;
+  const recorded = slot + 10 * MIN + IMPORT_MARGIN_MS;
+  const imported = new UsageImport();
+  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: now - 3 * DAY, output: 100, id: 'msg_1:req_1' })] } })).responses, imported.limit(now - DAY));
+  assert.equal(totals(imported, recorded, now).output, 0);
+  const more = readT3Usage(cache({ a: { p: 'claude', r: [
+    row({ ts: slot - 1, output: 1, id: 'msg_2:req_2' }),
+    row({ ts: slot + MIN, output: 10, id: 'msg_3:req_3' }),
+    row({ ts: slot + 11 * MIN, output: 1000, id: 'msg_4:req_4' }),
+  ] } })).responses;
+  const r = imported.add(more, imported.limit(recorded));
+  assert.deepEqual([r.added.map(x => x.tally.output), r.straddling, r.recorded], [[1], 1, 1]);
+  assert.equal(totals(imported, recorded, now).output, 1);
 });
 
 test('imported rows land on the reading process\'s own days, whichever zone imported them', () => {
@@ -206,7 +238,7 @@ test('imported rows land on the reading process\'s own days, whichever zone impo
   const now = Date.UTC(2026, 2, 20, 12);
   const imported = new UsageImport();
   // 01:40 UTC on the 10th: still the 9th in Chicago, 07:25 on the 10th in Kathmandu.
-  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: Date.UTC(2026, 2, 10, 1, 40), output: 1, id: 'msg_1:req_1' })] } })).responses, now);
+  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: Date.UTC(2026, 2, 10, 1, 40), output: 1, id: 'msg_1:req_1' })] } })).responses, imported.limit(now));
   /** @param {string} tz */
   const day = tz => { process.env.TZ = tz; return imported.toHistory(null, { now: () => now }).insights('all').sinceDay; };
   try {
@@ -224,7 +256,7 @@ test('imported usage is marked as imported, under no real account, and counted o
   history.record({ provider: 'anthropic', account: 'max', model: 'claude-opus-5-5', usage: { input_tokens: 1_000_000, output_tokens: 0 } });
   const saved = JSON.stringify(history);
   const imported = new UsageImport();
-  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: now - 3 * DAY, input: 1_000_000, id: 'msg_1:req_1' })] } })).responses, now);
+  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: now - 3 * DAY, input: 1_000_000, id: 'msg_1:req_1' })] } })).responses, imported.limit(now));
   const old = imported.toHistory(now, { now: () => now });
 
   const beside = history.insights('7d', { imported: old });
@@ -248,7 +280,7 @@ test('an account someone named "(imported)" keeps its own usage', () => {
   const history = new UsageHistory({ now: () => now });
   history.record({ provider: 'anthropic', account: IMPORTED_ACCOUNT, model: 'claude-opus-5-5', usage: { input_tokens: 1, output_tokens: 0 } });
   const imported = new UsageImport();
-  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: now - 3 * DAY, input: 20, id: 'msg_1:req_1' })] } })).responses, now);
+  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: now - 3 * DAY, input: 20, id: 'msg_1:req_1' })] } })).responses, imported.limit(now));
   const d = history.insights('7d', { imported: imported.toHistory(now, { now: () => now }), include: true });
   assert.deepEqual(d.accounts.map(a => [a.account, a.imported, a.tokens]), [[IMPORTED_ACCOUNT, true, 20], [IMPORTED_ACCOUNT, undefined, 1]]);
 });
@@ -263,7 +295,7 @@ test('an import keeps its models and their prices on a day the recorded history 
   for (let i = 0; i < HISTORY_ROW_CAP; i++) history.record({ provider: 'anthropic', account: `a${i}`, model: 'claude-opus-5-5', usage: { input_tokens: 1, output_tokens: 0 } });
   now = Date.now();
   const imported = new UsageImport();
-  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: since - 5 * HOUR, input: 1_000_000, id: 'msg_1:req_1' })] } })).responses, since);
+  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: since - 5 * HOUR, input: 1_000_000, id: 'msg_1:req_1' })] } })).responses, imported.limit(since));
   const d = history.insights('7d', { imported: imported.toHistory(since, { now: () => now }), include: true });
   assert.equal(d.accounts.find(a => a.imported)?.cost, 4);
   assert.deepEqual([d.models.map(m => m.model), d.cost.unpricedTokens], [['claude-opus-5-5'], 0]);
@@ -275,7 +307,7 @@ test('an import survives its file, and a damaged file is an error rather than an
   assert.equal(await loadUsageImport(path), null);
   const now = Date.now();
   const imported = new UsageImport();
-  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: now - DAY, output: 1, id: 'msg_1:req_1' }), row({ ts: now - 2 * DAY, output: 2, id: 'msg_2:req_2' })] } })).responses, now);
+  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: now - DAY, output: 1, id: 'msg_1:req_1' }), row({ ts: now - 2 * DAY, output: 2, id: 'msg_2:req_2' })] } })).responses, imported.limit(now));
   await saveUsageImport(path, imported);
   assert.ok(!(await readFile(path, 'utf-8')).includes('msg_'), 'no response id is written out');
   assert.equal(JSON.stringify(await loadUsageImport(path)), JSON.stringify(imported));
@@ -294,7 +326,7 @@ test('a running server sees an import and an undo without a restart, and says on
   assert.equal(await read(), null);
   const now = Date.now();
   const imported = new UsageImport();
-  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: now - DAY, id: 'msg_1:req_1' })] } })).responses, now);
+  imported.add(readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: now - DAY, id: 'msg_1:req_1' })] } })).responses, imported.limit(now));
   await saveUsageImport(path, imported);
   const first = await read();
   assert.equal(first?.ids.size, 1);

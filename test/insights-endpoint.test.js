@@ -102,7 +102,7 @@ test('a backend account is booked under its host, a Codex one under codex', () =
 test('imported history is reported beside the figures, and counted in them only when asked', async t => {
   const imported = new UsageImport();
   const ts = Date.now() - 3 * 24 * 60 * 60 * 1000;
-  imported.add([{ id: 'aaaaaaaa', ts, provider: 'anthropic', model: 'claude-opus-5-5', tally: { requests: 1, input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } }], Date.now());
+  imported.add([{ id: 'aaaaaaaa', ts, provider: 'anthropic', model: 'claude-opus-5-5', tally: { requests: 1, input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } }], imported.limit(null));
   const { url } = await fixture(t, { getUsageImport: async () => imported });
   await send(url, { model: 'claude-opus-5-5' });
   const read = async (/** @type {string} */ q) => (await fetch(`${url}/teamclaude/insights?range=7d${q}`)).json();
@@ -124,6 +124,7 @@ test('imported history is reported beside the figures, and counted in them only 
 });
 
 test('a streamed response in both the import and the history is counted once', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const imported = new UsageImport();
   /** @type {() => void} */
   let release = () => {};
@@ -141,15 +142,18 @@ test('a streamed response in both the import and the history is counted once', a
   t.after(() => { proxy.closeAllConnections(); proxy.close(); upstream.closeAllConnections(); upstream.close(); });
 
   // The CLI logs the response while it streams; the proxy books it, the first
-  // it ever books, when the stream has closed.
+  // it ever books, when the stream has closed, three hours later. The import
+  // is run in between, when there is nothing recorded to go by.
   const res = await fetch(`${url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'claude-opus-5-5', stream: true, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }) });
-  const logged = Date.now() - 1;
+  const logged = Date.now();
+  const same = { id: 'aaaaaaaa', ts: logged, provider: 'anthropic', model: 'claude-opus-5-5', tally: { requests: 1, input: 5, output: 1, cacheRead: 0, cacheWrite: 0 } };
+  t.mock.timers.tick(2 * 60 * 60 * 1000);
+  assert.equal(imported.add([same], imported.limit(am.usageHistory.coversFrom)).added.length, 1);
+  t.mock.timers.tick(60 * 60 * 1000);
   release();
   await res.text();
-  const since = am.usageHistory.since;
-  assert.ok(since != null && since > logged);
-  const same = { id: 'aaaaaaaa', ts: logged, provider: 'anthropic', model: 'claude-opus-5-5', tally: { requests: 1, input: 5, output: 1, cacheRead: 0, cacheWrite: 0 } };
-  assert.equal(imported.add([same], since).recorded, 1);
+  assert.equal(am.usageHistory.since, logged + 3 * 60 * 60 * 1000);
+  assert.equal(new UsageImport().add([same], imported.limit(am.usageHistory.coversFrom)).recorded, 1, 'an import after it knows too');
   const d = await (await fetch(`${url}/teamclaude/insights?range=7d&imported=1`)).json();
   assert.equal(d.totals.requests, 1);
 });

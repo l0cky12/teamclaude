@@ -7202,8 +7202,11 @@ export class AccountManager {
    * Nothing routes on any of this. Both the account totals and the per-session
    * ones are published for an operator to read and are not consulted by
    * selection.
+   *
+   * `startedAt` is when a streamed response began: the history has to know how
+   * far back what it books reaches (UsageHistory.firstStart).
    */
-  recordTokenUsage(accountIndex, sessionId, model, usage) {
+  recordTokenUsage(accountIndex, sessionId, model, usage, /** @type {number|undefined} */ startedAt = undefined) {
     if (!usage) return;
     // The same resolver routing uses, so a token total and a routing decision
     // agree about which family a request belonged to. Resolved here rather than
@@ -7230,7 +7233,7 @@ export class AccountManager {
       // third-party backend is booked under its host, as the dashboard groups
       // it: by provider it is Anthropic, and would read as a Claude account.
       const host = backendHost(account);
-      this.usageHistory.record({ provider: host ? `backend:${host}` : providerOf(account), account: account.name, model, usage });
+      this.usageHistory.record({ provider: host ? `backend:${host}` : providerOf(account), account: account.name, model, usage, startedAt });
       // The local credit estimate, when the account has a credit setting: the
       // same one record per message, so a streamed reply is priced once.
       if (account.creditConfig) recordCreditUsage(account, model, usage);

@@ -1566,7 +1566,7 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
         const range = insightsRange(req.url);
         /** @param {number|null} before */
         const read = before => history.insights(range, {
-          imported: usageImport?.toHistory(before == null ? history.since : Math.min(before, history.since ?? before)), include: imported,
+          imported: usageImport?.toHistory(before == null ? history.coversFrom : Math.min(before, history.coversFrom ?? before)), include: imported,
         });
         if (!history) {
           res.writeHead(501, { 'Content-Type': 'application/json' });
@@ -1579,7 +1579,7 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
             res.end(JSON.stringify({ ok: false, error: 'a client key cannot reach linked instances' }));
             return;
           }
-          const fleet = await fleetInsights({ range, local: read, since: history.since, imported, selfName: instanceName(config), peers: configuredPeers(config), cache: fleetInsightsCache });
+          const fleet = await fleetInsights({ range, local: read, coversFrom: history.coversFrom, imported, selfName: instanceName(config), peers: configuredPeers(config), cache: fleetInsightsCache });
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify(fleet));
           return;
@@ -7086,6 +7086,9 @@ export function readWithIdleTimeout(reader, ms) {
  * @returns {Promise<{ failed: string|null }>}
  */
 export async function streamResponse(webStream, res, accountIndex, accountManager, bodyWriter, onUsage = null, pinKey = null, model = null, onMessage = null, /** @type {((usage: Record<string, any>) => void)|null} */ onTotals = null, scanUsage = true) {
+  // The client dates what it reads from here on, and the usage is booked only
+  // at the end, which can be hours away.
+  const startedAt = Date.now();
   const reader = webStream.getReader();
   // A client that leaves while upstream is silent must not hold the pending
   // read — and with it the upstream socket and its admission permit — until
@@ -7174,7 +7177,7 @@ export async function streamResponse(webStream, res, accountIndex, accountManage
     // all (a ping and some text deltas, or an upstream error after the headers),
     // and recording those would report an observation that never happened.
     if (Object.keys(merged).length) {
-      accountManager.recordTokenUsage(accountIndex, pinKey, model, merged);
+      accountManager.recordTokenUsage(accountIndex, pinKey, model, merged, startedAt);
       onTotals?.(merged);
     }
     // Cancel upstream reader to stop consuming data nobody needs (and, on the

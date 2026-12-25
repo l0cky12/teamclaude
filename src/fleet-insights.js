@@ -206,32 +206,48 @@ export class FleetCache {
  *
  * `local` gives this machine's insights over `range`, taking its imported
  * history only from before the moment it is passed (null: its own limit).
- * `since` is when this machine began recording. `imported` counts imported
+ * `coversFrom` is where this machine's recorded history covers from
+ * (UsageHistory.coversFrom). `imported` counts imported
  * history in the figures, here and on the peers.
  * @param {{
- *   range: string, local: (importedBefore: number|null) => Insights, since: number|null, imported?: boolean,
+ *   range: string, local: (importedBefore: number|null) => Insights, coversFrom: number|null, imported?: boolean,
  *   selfName: string, peers: Peer[], request?: typeof peerRequest, timeoutMs?: number, cache?: FleetCache,
  * }} opts
  * @returns {Promise<FleetInsights>}
  */
-export async function fleetInsights({ range, local, since, imported = false, selfName, peers, request = peerRequest, timeoutMs = FLEET_PEER_TIMEOUT_MS, cache }) {
+export async function fleetInsights({ range, local, coversFrom, imported = false, selfName, peers, request = peerRequest, timeoutMs = FLEET_PEER_TIMEOUT_MS, cache }) {
   /** @param {Peer} p @param {string} more */
   const ask = (p, more) => cache
     ? cache.read(p, range + more, q => readPeer(q, range, more, request, timeoutMs))
     : readPeer(p, range, more, request, timeoutMs);
-  const recorded = await Promise.all(peers.map(p => ask(p, '')));
+  let recorded = await Promise.all(peers.map(p => ask(p, '')));
+  /** @param {Insights|null} d  from a peer that may not know `coversFrom` */
+  const start = d => d?.coversFrom ?? d?.since ?? null;
   // Only machines in the sum count: what one that cannot be read has recorded
   // is not in it to be counted twice.
-  const starts = [since, ...recorded.map(r => r.state === 'ok' ? r.data?.since : null)].filter(s => typeof s === 'number');
-  const first = starts.length ? Math.min(...starts) : null;
-  const read = await Promise.all(recorded.map(async (r, i) => {
-    // A peer with no import, or from before there were any, has said it all.
-    if (r.state !== 'ok' || !r.data?.imported || (!imported && r.data.since === first)) return r;
-    const again = await ask(peers[i], (first == null ? '' : `&importedBefore=${first}`) + (imported ? '&imported=1' : ''));
-    // Not counting imports, the recorded figures stand by themselves; only
-    // the note of how much was imported has to wait for the second answer.
-    return imported || again.state === 'ok' ? again : { ...r, data: { ...r.data, imported: undefined } };
-  }));
+  const firstOf = () => {
+    const starts = [coversFrom, ...recorded.map(r => r.state === 'ok' ? start(r.data) : null)].filter(s => typeof s === 'number');
+    return starts.length ? Math.min(...starts) : null;
+  };
+  let first = firstOf();
+  /** @type {PeerRead[]} */
+  let read;
+  for (;;) {
+    read = await Promise.all(recorded.map(async (r, i) => {
+      // A peer with no import, or from before there were any, has said it all.
+      if (r.state !== 'ok' || !r.data?.imported || (!imported && start(r.data) === first)) return r;
+      const again = await ask(peers[i], (first == null ? '' : `&importedBefore=${first}`) + (imported ? '&imported=1' : ''));
+      // Not counting imports, the recorded figures stand by themselves; only
+      // the note of how much was imported has to wait for the second answer.
+      return imported || again.state === 'ok' ? again : { ...r, data: { ...r.data, imported: undefined } };
+    }));
+    // A peer lost since the first answer is out of the sum, and no longer
+    // limits the others. Each further round has one peer fewer, so this ends.
+    recorded = recorded.map((r, i) => read[i].state === 'ok' ? r : read[i]);
+    const now = firstOf();
+    if (now === first) break;
+    first = now;
+  }
   return mergeInsights([
     { name: selfName, self: true, state: 'ok', data: local(first) },
     ...peers.map((p, i) => ({ name: p.name, self: false, ...read[i] })),

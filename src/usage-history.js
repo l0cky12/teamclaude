@@ -46,7 +46,7 @@ import { costAt, priceLookup } from './api-pricing.js';
  * The saved form. Each bucket is its rows as one compact JSON string: the state
  * file is written indented, and indented, every number of every row would take
  * a line of its own, which over a year of days is most of the file.
- * @typedef {{ v: number, since: number|null, days: Record<string, string>, hours: Record<string, string> }} SavedHistory
+ * @typedef {{ v: number, since: number|null, firstStart?: number, days: Record<string, string>, hours: Record<string, string> }} SavedHistory
  */
 /**
  * @typedef {{
@@ -55,6 +55,7 @@ import { costAt, priceLookup } from './api-pricing.js';
  *   buckets: (string|number)[],
  *   since: number|null,
  *   sinceDay: string|null,
+ *   coversFrom?: number|null,
  *   totals: Tally,
  *   previous: Tally|null,
  *   requests: number[],
@@ -209,6 +210,32 @@ function rowKey(provider, account, model, imported = false) {
   return `${provider}\u0000${account}\u0000${model}${imported ? '\u0000imported' : ''}`;
 }
 
+/**
+ * The earlier of two moments, either of which may be missing.
+ * @param {number|null|undefined} a
+ * @param {number|null|undefined} b
+ */
+function earliest(a, b) {
+  if (a == null) return b ?? null;
+  return b == null || a < b ? a : b;
+}
+
+/** @param {unknown} v  a time from a saved history */
+function savedTime(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * The moment a saved history covers from (see UsageHistory.coversFrom), read
+ * without restoring it: `usage import` needs only this of the state file.
+ * @param {unknown} saved
+ */
+export function savedCoversFrom(saved) {
+  const s = /** @type {Partial<SavedHistory>|null|undefined} */ (saved);
+  const since = savedTime(s?.since);
+  return since == null ? null : earliest(since, savedTime(s?.firstStart));
+}
+
 export class UsageHistory {
   /** @param {{ now?: () => number }} [opts] */
   constructor({ now = Date.now } = {}) {
@@ -223,18 +250,38 @@ export class UsageHistory {
      * @type {number|null}
      */
     this.since = null;
+    /**
+     * When the earliest response this history booked began to arrive. A
+     * response is booked when it ends, so this can be hours before `since`,
+     * and anything dated after it may be in here. Null for a history from
+     * before this was kept.
+     * @type {number|null}
+     */
+    this.firstStart = null;
     this._now = now;
   }
 
   /**
    * Book one usage report. `usage` is the response's own usage object; one
    * that is not an object books nothing, since there is no request to count.
-   * @param {{ provider: string, account: string, model?: string|null, usage: unknown }} entry
+   * `startedAt` is when the response began to arrive, for one that streamed.
+   * @param {{ provider: string, account: string, model?: string|null, usage: unknown, startedAt?: number }} entry
    */
-  record({ provider, account, model, usage }) {
+  record({ provider, account, model, usage, startedAt }) {
     if (!usage || typeof usage !== 'object' || !account) return;
     const tally = tallyOf(/** @type {Record<string, unknown>} */ (usage));
-    this.book(this._now(), { provider: provider || 'unknown', account, model: modelName(model), tally });
+    const now = this._now();
+    this.firstStart = earliest(this.firstStart, startedAt ?? now);
+    this.book(now, { provider: provider || 'unknown', account, model: modelName(model), tally });
+  }
+
+  /**
+   * The moment from which this history may hold a response: nothing dated
+   * before it is in here, whether by when it began or by when it ended. Null
+   * when nothing was recorded.
+   */
+  get coversFrom() {
+    return this.since == null ? null : earliest(this.since, this.firstStart);
   }
 
   /**
@@ -265,7 +312,8 @@ export class UsageHistory {
     for (const h of [this, other]) {
       for (const [k, b] of h.days) for (const r of b.values()) sum._add(sum._bucket(sum.days, k), r, Infinity);
       for (const [k, b] of h.hours) for (const r of b.values()) sum._add(sum._bucket(sum.hours, k), r, Infinity);
-      if (h.since != null && (sum.since == null || h.since < sum.since)) sum.since = h.since;
+      sum.since = earliest(sum.since, h.since);
+      sum.firstStart = earliest(sum.firstStart, h.firstStart);
     }
     return sum;
   }
@@ -329,7 +377,7 @@ export class UsageHistory {
     /** @type {Record<string, string>} */
     const hours = {};
     for (const [h, b] of this.hours) hours[String(h)] = rows(b);
-    return { v: SAVED_VERSION, since: this.since, days, hours };
+    return { v: SAVED_VERSION, since: this.since, ...(this.firstStart == null ? {} : { firstStart: this.firstStart }), days, hours };
   }
 
   /**
@@ -366,9 +414,10 @@ export class UsageHistory {
     for (const [key, b] of this.days) if (!b.size) this.days.delete(key);
     for (const [key, b] of this.hours) if (!b.size) this.hours.delete(key);
     // A saved history without `since` began on its earliest surviving day.
-    let since = typeof s.since === 'number' && Number.isFinite(s.since) ? s.since : null;
+    let since = savedTime(s.since);
     if (since == null && this.days.size) since = dayStart([...this.days.keys()].sort()[0]);
-    if (since != null && (this.since == null || since < this.since)) this.since = since;
+    this.since = earliest(this.since, since);
+    this.firstStart = earliest(this.firstStart, savedTime(s.firstStart));
   }
 
   /**
@@ -412,6 +461,7 @@ export class UsageHistory {
     if (imported) {
       const body = (include ? this.plus(imported) : this).insights(range);
       const part = imported.insights(range);
+      body.coversFrom = this.coversFrom;
       body.imported = {
         included: include, since: part.since, sinceDay: part.sinceDay, requests: part.totals.requests,
         tokens: tallyTokens(part.totals), cost: part.cost.total, unpricedTokens: part.cost.unpricedTokens,
@@ -462,7 +512,7 @@ export class UsageHistory {
         }
       }
     }
-    return summarize(range, unit, buckets, current, before, this.since);
+    return { ...summarize(range, unit, buckets, current, before, this.since), coversFrom: this.coversFrom };
   }
 }
 
