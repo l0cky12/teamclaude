@@ -11,7 +11,7 @@ import {
   insightsSeries, stackSeries, topModels, fmtUsd, fmtUsdShort, fleetMissingText,
   seriesStats, cacheHitRate, peakBucket, providerRows,
   recordedFrom, insightsDayKey, bucketAt, labelStep, pricedRequests,
-  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears,
+  costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, accountKey, accountLabel, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears,
 } from '../src/dashboard.js';
 
 test('the page ships every Insights helper it is tested against', () => {
@@ -19,7 +19,7 @@ test('the page ships every Insights helper it is tested against', () => {
   for (const fn of [fmtTokens, niceCeil, insightsRangeText, insightsChange, insightsBucketLabel, insightsSeries, stackSeries, topModels, fmtUsd, fmtUsdShort, fleetMissingText,
     seriesStats, cacheHitRate, peakBucket, providerRows,
     recordedFrom, insightsDayKey, bucketAt, labelStep, pricedRequests,
-    costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears]) {
+    costEstimated, sinceText, insightsTotals, runningTotals, rollingAverage, insightsTrend, calendarNote, insightsHeadline, importedText, accountKey, accountLabel, insightsPace, monthTotals, calendarGrid, breakdownRows, spansYears]) {
     assert.ok(html.includes(fn.toString()), `${fn.name} not serialized into the page`);
   }
   assert.ok(html.includes('id="page-insights"'), 'the page section');
@@ -131,6 +131,30 @@ test('split by account: colour follows the account\'s place in the config, never
   assert.equal(big.length, 9);
   assert.equal(big[8].label, 'Other');
   assert.deepEqual(big[8].values, [8 + 9, 0]);
+});
+
+test('imported usage is a series and rows of its own, named for what it is, on one machine and on all', () => {
+  const rows = [
+    { provider: 'anthropic', account: '(imported)', tokens: 30, requests: 3, cost: 3, values: [10, 20] },
+    { provider: 'codex', account: 'gone', tokens: 3, requests: 1, cost: 1, values: [1, 2] },
+    { provider: 'anthropic', account: '(imported)', imported: true, tokens: 7, requests: 1, cost: 1, values: [7, 0] },
+    { provider: 'codex', account: '(imported)', imported: true, tokens: 5, requests: 1, cost: 1, values: [0, 5] },
+  ];
+  const known = [{ name: '(imported)', provider: 'anthropic' }];
+  for (const [scope, gone] of [['local', 'Other'], ['all', 'gone']]) {
+    const both = { ...data, scope, accounts: rows };
+    const s = insightsSeries(both, 'account', known);
+    assert.deepEqual(s.map(x => [x.label, x.values]), [['(imported)', [10, 20]], [gone, [1, 2]], ['Imported from T3 Code', [7, 5]]], scope);
+    assert.equal(new Set(s.map(x => x.key)).size, 3);
+    assert.equal(new Set(s.map(x => x.color)).size, 3);
+    const table = breakdownRows(both, 'account', 'tokens');
+    assert.deepEqual(table.map(r => [r.label, r.group]), [['(imported)', 'Claude'], ['Imported from T3 Code', 'Claude'], ['Imported from T3 Code', 'Codex'], ['gone', 'Codex']]);
+    assert.deepEqual(table.map(r => r.share), [30 / 45, 7 / 45, 5 / 45, 3 / 45]);
+  }
+  // An account only a linked machine has keeps its colour with imports shown.
+  const linked = { provider: 'xai', account: 'far', tokens: 3, requests: 1, cost: 1, values: [1, 2] };
+  const colour = (/** @type {any[]} */ accounts) => insightsSeries({ ...data, scope: 'all', accounts }, 'account', []).find(x => x.label === 'far').color;
+  assert.equal(colour([linked, rows[2]]), colour([linked]));
 });
 
 test('split by token type: four fixed series', () => {
@@ -729,4 +753,15 @@ test('months from an earlier year carry it', () => {
   spanning.buckets = dayRun('2025-12-30', 4);
   const across = monthTotals(spanning, 'cost');
   assert.deepEqual(across.map(m => m.label), [new Date(2025, 11, 1).toLocaleDateString([], { month: 'short' }) + ' ’25', new Date(2026, 0, 1).toLocaleDateString([], { month: 'short' })]);
+});
+
+test('imported history: how much of it is in the range, and whether the figures count it', () => {
+  assert.equal(importedText({}), null, 'nothing imported anywhere');
+  assert.equal(importedText(null), null);
+  assert.equal(importedText({ imported: { included: false, requests: 0, tokens: 0, cost: 0, unpricedTokens: 0 } }),
+    'Imported from T3 Code, from before recording began: nothing in this range.');
+  assert.equal(importedText({ imported: { included: false, requests: 3, tokens: 2_000_000, cost: 8, unpricedTokens: 0 } }),
+    'Imported from T3 Code, from before recording began: $8.00 est. API cost, 2.00M tokens. Not counted in the figures on this page.');
+  assert.equal(importedText({ imported: { included: true, requests: 3, tokens: 2_000_000, cost: 0, unpricedTokens: 2_000_000 } }),
+    'Imported from T3 Code, from before recording began: 2.00M tokens, 2.00M of them not priced. Counted in the figures on this page.');
 });

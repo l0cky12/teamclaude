@@ -433,6 +433,7 @@ teamclaude warmup reset 15:30 --timezone Europe/Moscow
                              # Schedule warm-up for a daily target reset
 teamclaude warmup rolling 15:30 --timezone Europe/Moscow
                              # Anchor resets at 15:30, then continue every 5h
+teamclaude usage import      # Preview the usage T3 Code remembers from before recording began (--apply saves it)
 teamclaude api <path>        # Call an API endpoint with account credentials
 teamclaude callback login    # Sign in to callback.net: keep OAuth tokens in step across your installs
 teamclaude callback status   # (also: sync, logout) — see docs/accounts.md
@@ -715,25 +716,62 @@ With [linked instances](#linked-instances), a **Machines** control appears: **Al
 
 #### Estimated API cost
 
-The cost headline and charts show what the range's tokens would have cost on a pay-as-you-go API key, at the providers' published standard prices in US dollars. Subscription accounts (Claude Max, ChatGPT, SuperGrok) are billed a flat fee, so for them this is what the subscription saved, not what was spent. Each model's input, output, cache-read and cache-write tokens are priced at that model's own rates, from the Anthropic and OpenAI price pages as of October 2026 and xAI's model page as of November 2026. A bare Grok model name such as `grok-build` is xAI's alias for its latest release and is priced as that release, but only when every listed release it could mean costs the same. It is an estimate:
+The cost headline and charts show what the range's tokens would have cost on a pay-as-you-go API key, at the providers' published standard prices in US dollars. Subscription accounts (Claude Max, ChatGPT, SuperGrok) are billed a flat fee, so for them this is what the subscription saved, not what was spent. Each model's input, output, cache-read and cache-write tokens are priced at that model's own rates, from the Anthropic and OpenAI price pages as of December 2026 and xAI's model page as of November 2026. A bare Grok model name such as `grok-build` is xAI's alias for its latest release and is priced as that release, but only when every listed release it could mean costs the same. It is an estimate:
 
 - Cache writes are priced at the 5-minute rate. Claude Code also writes 1-hour entries, which cost more, so the estimate can be low.
 - Long-prompt rates (Claude Haiku 5.5 over 100K tokens, OpenAI's flagship models over 272K, xAI's models over 200K) and fast-mode, batch and regional prices are not applied, because the history does not keep single requests.
 - Third-party backends (DeepSeek, z.ai) are not priced: they already bill by the token, at their own rates. Neither are models the table does not know, such as Grok models xAI no longer lists (`grok-code-fast-1`). Their tokens are reported as *unpriced* and are not in any dollar figure.
 - The prices are applied when the page asks, not stored, so a price corrected in a later version applies to the whole history. The page asks for the history only while it is open, and then at most once a minute. A linked instance on an older version keeps no history, and the page says so.
 
-The history is kept by the proxy from the first request this version serves. It is not rebuilt from earlier traffic. Each response that reports usage is added to the day it arrived on, by the clock of the machine the proxy runs on, and to its hour. A year of days and the last 48 hours are kept in the state file (`teamclaude.state.json`), one row per account and model per day. A day holds at most 200 rows. After that, further models of an account are counted under `(other)`, so the totals stay correct.
+The history is kept by the proxy from the first request this version serves. It is not rebuilt from earlier traffic by itself; [Importing earlier history](#importing-earlier-history) fills in what T3 Code remembers from before that. Each response that reports usage is added to the day it arrived on, by the clock of the machine the proxy runs on, and to its hour. A year of days and the last 48 hours are kept in the state file (`teamclaude.state.json`), one row per account and model per day. A day holds at most 200 rows. After that, further models of an account are counted under `(other)`, so the totals stay correct.
+
+#### Importing earlier history
+
+If you use [T3 Code](https://t3.codes) on the machine the proxy runs on, its usage cache holds the last 90 days or so of Claude Code and Codex responses. `teamclaude usage import` copies the ones from **before this proxy began recording**:
+
+```sh
+teamclaude usage import            # preview: what would be imported; saves nothing
+teamclaude usage import --apply    # import it
+teamclaude usage                   # what is imported now
+teamclaude usage undo              # remove it
+```
+
+```
+Reading /home/you/.t3/userdata/usage-scan-cache-v22.json
+Recorded usage covers from Nov 6, 2026, 8:00 AM (/home/you/.config/teamclaude.state.json)
+  1,204 responses came after that, or within the hour before it, and are left out
+  12 rows not imported (grok)
+
+Would import:
+  From 2026-10-02, days by this machine's clock
+  Claude                         310 responses     42.0M tokens  $18.20
+    claude-opus-5-5              310 responses     42.0M tokens  $18.20
+  Dollars are what the tokens would cost on an API key, not money billed.
+
+This was a preview; nothing was saved. Add --apply to save it.
+```
+
+- Run it on each machine, with that machine's own config. `--from PATH` reads another copy of T3 Code's `usage-scan-cache-v22.json` (a backup, say); a `.changes` file beside it is read too. When the proxy runs in Docker, run the command where T3 Code's files are, with `TEAMCLAUDE_CONFIG` set to the config the container uses. The proxy reads the file, so it must be able to.
+- The imported history is kept in its own file, `teamclaude.usage-import.json`, next to the config. The recorded history is never changed, which is why `undo` puts everything back as it was. A running proxy picks up an import or an undo by itself.
+- Nothing is counted twice. Only responses from at least an hour before the first one the proxy recorded are taken. The proxy records a response when it ends and T3 Code dates it from earlier, so what counts is when that first one *began* to arrive. A history begun by an older version does not know that and goes by when it ended, so there only the hour protects against a longer response being in both. A response repeated by a forked session is counted once. Running the import again adds only what is new, and the same cache adds nothing. If the proxy has not recorded anything yet, the first import takes what is more than an hour old, and later ones stop at the same moment until recording begins, even if the first found nothing (`undo` first to start over). T3 Code drops its oldest days as it goes; days already imported stay.
+- On the Insights page, imported usage is **Imported from T3 Code** wherever accounts are listed or charted, since T3 Code does not record which account a response used.
+- On the Insights page, a line under the headlines says how much was imported and whether the figures count it. **Include imported** next to the range counts it in every figure on the page; it is off until you press it, and the choice is remembered. With all machines shown it applies to every machine that has an import, but only to what is from before the **first** of them began recording: work done on one machine may have gone through another's proxy, which recorded it already. A machine's import can so add less there than on its own page.
+- What it cannot fill in: responses made after recording began that did not go through this proxy, days T3 Code has already dropped, Grok, and other vendors' models used through Claude Code or Codex. Neither Anthropic, OpenAI nor xAI offers per-model history for subscription accounts, so there is nothing to import from them.
+
+T3 Code counts usage for the machine the session **ran on**. This page counts it for the machine whose **proxy handled the request**. If one machine's Claude Code or Codex points at another machine's proxy, the two will differ for each machine even with everything recorded; compare the totals for all machines instead.
 
 `GET /teamclaude/insights?range=<24h|7d|30d|90d|all>` is the endpoint behind it. A missing or unknown range is `30d`, and the reply's `range` says which one it answered. It answers `{ range, unit, buckets, since, totals, previous, requests, kinds, cost, providers, accounts, models }`:
 
 - `unit` is `hour` or `day`. `buckets` are the hours' start times in epoch milliseconds, or the days as `YYYY-MM-DD`, oldest first.
 - `since` is when recording began, in epoch milliseconds, or `null` before the first request. `sinceDay` is that day as `YYYY-MM-DD` by the proxy's clock.
+- `coversFrom` is the moment nothing recorded dates from before: `since`, or earlier when the first response recorded took long to arrive. An older version does not send it, and it is not in a `scope=all` reply.
 - `totals` and `previous` are `{ requests, input, output, cacheRead, cacheWrite }` for the range and for the period before it. `previous` is `null` when the history does not cover that period, and always for `all`.
 - `requests` and each list in `kinds` (`cacheRead`, `cacheWrite`, `input`, `output`) have one number per bucket.
 - `cost` is `{ total, values, previous, unpricedTokens }`: the estimated API cost in US dollars for the range, per bucket, and for the period before (`null` when `previous` is). `unpricedTokens` counts the tokens no figure includes.
-- `providers` (`{ provider, tokens, cost, requests, input, output, cacheRead, cacheWrite, values, requestValues, costValues }`), `accounts` (the same, plus `account`) and `models` (`{ provider, model, tokens, requests, input, output, cacheRead, cacheWrite, cost, pricedRequests }`, where `pricedRequests` is how many of the requests `cost` covers) are sorted by tokens, most first. `values`, `requestValues` and `costValues` have one number per bucket: tokens, requests and estimated cost. A model's `cost` is `null` when it has no known price.
+- `imported` is there only when there is [imported history](#importing-earlier-history): `{ included, since, sinceDay, requests, tokens, cost, unpricedTokens }` for the range. With `&imported=1` it is counted in every other field and `included` is `true`; without, it is only reported here. `&importedBefore=<epoch ms>` takes only what is older than that moment.
+- `providers` (`{ provider, tokens, cost, requests, input, output, cacheRead, cacheWrite, values, requestValues, costValues }`), `accounts` (the same, plus `account`, and `imported: true` on imported usage, whose account is `(imported)`) and `models` (`{ provider, model, tokens, requests, input, output, cacheRead, cacheWrite, cost, pricedRequests }`, where `pricedRequests` is how many of the requests `cost` covers) are sorted by tokens, most first. `values`, `requestValues` and `costValues` have one number per bucket: tokens, requests and estimated cost. A model's `cost` is `null` when it has no known price.
 
-Add `&scope=all` for every linked machine at once. The reply has the same fields, summed, plus `scope: "all"`, `splitDetail` and `instances`. `splitDetail` is `false` when a machine counted runs a version from before `requestValues` and `costValues`; the page then draws requests and cost as one total. `instances` is one `{ name, self, state, error?, since, tokens, requests, cost, unpricedTokens, values }` per machine, this one first. `state` is `ok`, `pending`, `unreachable`, `refused`, `outdated` or `error`, and only `ok` machines are in the sums. Each linked machine is asked for its own history only (no `scope`), in parallel, with 8 seconds to answer. The proxy keeps what each machine last answered, so a read does not wait for one that is slow or off: an answer under 30 seconds old is reused, a machine that failed is not asked again for 15 seconds (and then for every range, not just the one that failed), and a machine that has not answered within 150 milliseconds is read on in the background while the reply goes out without it. Such a machine has `state: "pending"`, which the page shows as *still being read*, and asks again after a second and a half. With `scope=all`, a client key gets a 403, as it does for every route that reaches linked instances.
+Add `&scope=all` for every linked machine at once. The reply has the same fields, summed, plus `scope: "all"`, `splitDetail` and `instances`. `splitDetail` is `false` when a machine counted runs a version from before `requestValues` and `costValues`; the page then draws requests and cost as one total. `instances` is one `{ name, self, state, error?, since, tokens, requests, cost, unpricedTokens, values }` per machine, this one first. `state` is `ok`, `pending`, `unreachable`, `refused`, `outdated` or `error`, and only `ok` machines are in the sums. Each linked machine is asked for its own history only (no `scope`), in parallel, with 8 seconds to answer. One with imported history is then asked again, with `importedBefore` set to the earliest `coversFrom` of the machines counted, and again if one of those drops out meanwhile. The proxy keeps what each machine last answered, so a read does not wait for one that is slow or off: an answer under 30 seconds old is reused, a machine that failed is not asked again for 15 seconds (and then for every range, not just the one that failed), and a machine that has not answered within 150 milliseconds is read on in the background while the reply goes out without it. Such a machine has `state: "pending"`, which the page shows as *still being read*, and asks again after a second and a half. With `scope=all`, a client key gets a 403, as it does for every route that reaches linked instances.
 
 A `provider` is `anthropic`, `codex`, `grok`, or `backend:<host>` for an API key on a third-party backend. It has the same gate as `/teamclaude/status`, so a client key may read it. Accounts are named by their configured name, never an email or a token.
 

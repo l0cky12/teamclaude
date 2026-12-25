@@ -31,7 +31,12 @@
 import { costAt, priceLookup } from './api-pricing.js';
 
 /** @typedef {{ requests: number, input: number, output: number, cacheRead: number, cacheWrite: number }} Tally */
-/** @typedef {{ provider: string, account: string, model: string, tally: Tally }} Row */
+/**
+ * `imported` marks a row that came from usage-import.js. It is part of what
+ * tells rows apart, so no configured account name can be mistaken for it. A
+ * recorded history never holds one, so the saved form has no place for it.
+ * @typedef {{ provider: string, account: string, model: string, tally: Tally, imported?: boolean }} Row
+ */
 /** @typedef {Map<string, Row>} Bucket */
 /**
  * One row as saved: `[provider, account, model, requests, input, output, cacheRead, cacheWrite]`.
@@ -41,7 +46,7 @@ import { costAt, priceLookup } from './api-pricing.js';
  * The saved form. Each bucket is its rows as one compact JSON string: the state
  * file is written indented, and indented, every number of every row would take
  * a line of its own, which over a year of days is most of the file.
- * @typedef {{ v: number, since: number|null, days: Record<string, string>, hours: Record<string, string> }} SavedHistory
+ * @typedef {{ v: number, since: number|null, firstStart?: number, days: Record<string, string>, hours: Record<string, string> }} SavedHistory
  */
 /**
  * @typedef {{
@@ -50,15 +55,24 @@ import { costAt, priceLookup } from './api-pricing.js';
  *   buckets: (string|number)[],
  *   since: number|null,
  *   sinceDay: string|null,
+ *   coversFrom?: number|null,
  *   totals: Tally,
  *   previous: Tally|null,
  *   requests: number[],
  *   kinds: { cacheRead: number[], cacheWrite: number[], input: number[], output: number[] },
  *   cost: InsightsCost,
  *   providers: Series[],
- *   accounts: (Series & { account: string })[],
+ *   accounts: (Series & { account: string, imported?: boolean })[],
  *   models: ({ provider: string, model: string, tokens: number, requests: number, cost: number|null, pricedRequests: number } & Tally)[],
+ *   imported?: ImportedSummary,
  * }} Insights
+ */
+/**
+ * The range's share that came from `teamclaude usage import` (usage-import.js)
+ * rather than from traffic. Present only when something was imported, even if
+ * none of it falls in this range. `included` says whether the figures around
+ * it already count it. `since` and `sinceDay` are the first imported response.
+ * @typedef {{ included: boolean, since: number|null, sinceDay: string|null, requests: number, tokens: number, cost: number, unpricedTokens: number }} ImportedSummary
  */
 /**
  * One provider's or account's share of the range: its counts, and per bucket
@@ -184,14 +198,57 @@ function modelName(model) {
 }
 
 /**
- * Rows keyed by provider, account and model. NUL cannot appear in any of the
- * three, so the key cannot be produced by two different rows.
+ * Rows keyed by provider, account and model, and whether they were imported.
+ * NUL cannot appear in any of the three names, so the key cannot be produced
+ * by two different rows.
  * @param {string} provider
  * @param {string} account
  * @param {string} model
+ * @param {boolean} [imported]
  */
-function rowKey(provider, account, model) {
-  return `${provider}\u0000${account}\u0000${model}`;
+function rowKey(provider, account, model, imported = false) {
+  return `${provider}\u0000${account}\u0000${model}${imported ? '\u0000imported' : ''}`;
+}
+
+/**
+ * The earlier of two moments, either of which may be missing.
+ * @param {number|null|undefined} a
+ * @param {number|null|undefined} b
+ */
+export function earliest(a, b) {
+  if (a == null) return b ?? null;
+  return b == null || a < b ? a : b;
+}
+
+/** @param {unknown} v  a time from a saved history */
+function savedTime(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * The moment a saved history covers from (see UsageHistory.coversFrom), read
+ * without restoring it: `usage import` needs only this of the state file.
+ *
+ * Without `since` it is the earliest saved day, as in restore(). The proxy may
+ * run in another time zone than this process (a container's is UTC), so that
+ * day starts here when it starts first anywhere: never later than the proxy
+ * says, or the import would take what the proxy then leaves out.
+ * @param {unknown} saved
+ */
+export function savedCoversFrom(saved) {
+  const s = /** @type {Partial<SavedHistory>|null|undefined} */ (saved);
+  let since = savedTime(s?.since);
+  if (since == null) {
+    const reader = new UsageHistory();
+    for (const [key, rows] of Object.entries(s?.days ?? {})) {
+      const began = DAY_KEY_RE.test(key) ? Date.parse(`${key}T00:00:00+14:00`) : NaN;
+      /** @type {Bucket} */
+      const bucket = new Map();
+      reader._restoreRows(bucket, rows);
+      if (bucket.size && !Number.isNaN(began)) since = earliest(since, began);
+    }
+  }
+  return since == null ? null : earliest(since, savedTime(s?.firstStart));
 }
 
 export class UsageHistory {
@@ -208,28 +265,72 @@ export class UsageHistory {
      * @type {number|null}
      */
     this.since = null;
+    /**
+     * When the earliest response this history booked began to arrive. A
+     * response is booked when it ends, so this can be hours before `since`,
+     * and anything dated after it may be in here. Null for a history from
+     * before this was kept.
+     * @type {number|null}
+     */
+    this.firstStart = null;
     this._now = now;
   }
 
   /**
    * Book one usage report. `usage` is the response's own usage object; one
    * that is not an object books nothing, since there is no request to count.
-   * @param {{ provider: string, account: string, model?: string|null, usage: unknown }} entry
+   * `startedAt` is when the response began to arrive, for one that streamed.
+   * @param {{ provider: string, account: string, model?: string|null, usage: unknown, startedAt?: number }} entry
    */
-  record({ provider, account, model, usage }) {
+  record({ provider, account, model, usage, startedAt }) {
     if (!usage || typeof usage !== 'object' || !account) return;
     const tally = tallyOf(/** @type {Record<string, unknown>} */ (usage));
     const now = this._now();
-    if (this.since == null) this.since = now;
-    const day = dayKey(now);
-    const hour = Math.floor(now / HOUR_MS);
+    this.firstStart = earliest(this.firstStart, startedAt ?? now);
+    this.book(now, { provider: provider || 'unknown', account, model: modelName(model), tally });
+  }
+
+  /**
+   * The moment from which this history may hold a response: nothing dated
+   * before it is in here, whether by when it began or by when it ended. Null
+   * when nothing was recorded.
+   */
+  get coversFrom() {
+    return this.since == null ? null : earliest(this.since, this.firstStart);
+  }
+
+  /**
+   * Add a row to the day and hour `ts` falls in.
+   * @param {number} ts
+   * @param {Row} row
+   */
+  book(ts, row) {
+    if (this.since == null || ts < this.since) this.since = ts;
+    const day = dayKey(ts);
+    const hour = Math.floor(ts / HOUR_MS);
     // Pruning runs when a write opens a new bucket: that is the only time the
     // retention edge can have moved past something since the last prune.
     const opening = !this.days.has(day) || !this.hours.has(hour);
-    const name = modelName(model);
-    this._add(this._bucket(this.days, day), provider || 'unknown', account, name, tally);
-    this._add(this._bucket(this.hours, hour), provider || 'unknown', account, name, tally);
-    if (opening) this._prune(now);
+    this._add(this._bucket(this.days, day), row);
+    this._add(this._bucket(this.hours, hour), row);
+    if (opening) this._prune(this._now());
+  }
+
+  /**
+   * This history and another as one new history, leaving both as they were.
+   * The row cap is not applied again: both sides are already within it, and
+   * folding one side's models into `(other)` would lose their prices.
+   * @param {UsageHistory} other
+   */
+  plus(other) {
+    const sum = new UsageHistory({ now: this._now });
+    for (const h of [this, other]) {
+      for (const [k, b] of h.days) for (const r of b.values()) sum._add(sum._bucket(sum.days, k), r, Infinity);
+      for (const [k, b] of h.hours) for (const r of b.values()) sum._add(sum._bucket(sum.hours, k), r, Infinity);
+      sum.since = earliest(sum.since, h.since);
+      sum.firstStart = earliest(sum.firstStart, h.firstStart);
+    }
+    return sum;
   }
 
   /**
@@ -246,23 +347,21 @@ export class UsageHistory {
 
   /**
    * @param {Bucket} bucket
-   * @param {string} provider
-   * @param {string} account
-   * @param {string} model
-   * @param {Tally} tally
+   * @param {Row} add
+   * @param {number} [cap]
    */
-  _add(bucket, provider, account, model, tally) {
-    let key = rowKey(provider, account, model);
+  _add(bucket, { provider, account, model, tally, imported }, cap = HISTORY_ROW_CAP) {
+    let key = rowKey(provider, account, model, imported);
     let row = bucket.get(key);
-    if (!row && bucket.size >= HISTORY_ROW_CAP) {
+    if (!row && bucket.size >= cap) {
       // The overflow row is per account, so a full bucket still says whose
       // tokens they were. It can take the bucket past the cap by one row per
       // account, which the config bounds.
       model = OVERFLOW_MODEL;
-      key = rowKey(provider, account, model);
+      key = rowKey(provider, account, model, imported);
       row = bucket.get(key);
     }
-    if (!row) bucket.set(key, row = { provider, account, model, tally: emptyTally() });
+    if (!row) bucket.set(key, row = { provider, account, model, tally: emptyTally(), ...(imported ? { imported } : {}) });
     addTally(row.tally, tally);
   }
 
@@ -293,7 +392,7 @@ export class UsageHistory {
     /** @type {Record<string, string>} */
     const hours = {};
     for (const [h, b] of this.hours) hours[String(h)] = rows(b);
-    return { v: SAVED_VERSION, since: this.since, days, hours };
+    return { v: SAVED_VERSION, since: this.since, ...(this.firstStart == null ? {} : { firstStart: this.firstStart }), days, hours };
   }
 
   /**
@@ -330,9 +429,10 @@ export class UsageHistory {
     for (const [key, b] of this.days) if (!b.size) this.days.delete(key);
     for (const [key, b] of this.hours) if (!b.size) this.hours.delete(key);
     // A saved history without `since` began on its earliest surviving day.
-    let since = typeof s.since === 'number' && Number.isFinite(s.since) ? s.since : null;
+    let since = savedTime(s.since);
     if (since == null && this.days.size) since = dayStart([...this.days.keys()].sort()[0]);
-    if (since != null && (this.since == null || since < this.since)) this.since = since;
+    this.since = earliest(this.since, since);
+    this.firstStart = earliest(this.firstStart, savedTime(s.firstStart));
   }
 
   /**
@@ -348,9 +448,9 @@ export class UsageHistory {
       if (!Array.isArray(r) || r.length < 8) continue;
       const [provider, account, model] = r;
       if (typeof provider !== 'string' || typeof account !== 'string' || typeof model !== 'string' || !account) continue;
-      this._add(bucket, provider, account, modelName(model), {
+      this._add(bucket, { provider, account, model: modelName(model), tally: {
         requests: count(r[3]), input: count(r[4]), output: count(r[5]), cacheRead: count(r[6]), cacheWrite: count(r[7]),
-      });
+      } });
     }
   }
 
@@ -363,11 +463,26 @@ export class UsageHistory {
    *
    * `24h` is hourly, over the current hour and the 23 before it. Every other
    * range is daily, today included, and `all` starts on the day recording did.
+   *
+   * `imported` is the history brought in from elsewhere (usage-import.js). The
+   * reply always says how much of it falls in the range, and counts it in the
+   * figures only when `include` is set.
    * @param {string} [range]
+   * @param {{ imported?: UsageHistory|null, include?: boolean }} [opts]
    * @returns {Insights}
    */
-  insights(range = DEFAULT_INSIGHTS_RANGE) {
+  insights(range = DEFAULT_INSIGHTS_RANGE, { imported = null, include = false } = {}) {
     if (!INSIGHTS_RANGES.includes(range)) range = DEFAULT_INSIGHTS_RANGE;
+    if (imported) {
+      const body = (include ? this.plus(imported) : this).insights(range);
+      const part = imported.insights(range);
+      body.coversFrom = this.coversFrom;
+      body.imported = {
+        included: include, since: part.since, sinceDay: part.sinceDay, requests: part.totals.requests,
+        tokens: tallyTokens(part.totals), cost: part.cost.total, unpricedTokens: part.cost.unpricedTokens,
+      };
+      return body;
+    }
     const now = this._now();
     this._prune(now);
     /** @type {Bucket[]} */
@@ -412,7 +527,7 @@ export class UsageHistory {
         }
       }
     }
-    return summarize(range, unit, buckets, current, before, this.since);
+    return { ...summarize(range, unit, buckets, current, before, this.since), coversFrom: this.coversFrom };
   }
 }
 
@@ -437,7 +552,7 @@ function summarize(range, unit, buckets, current, before, since) {
   const cost = { total: 0, values: zeros(), previous: /** @type {number|null} */ (null), unpricedTokens: 0 };
   /** @type {Map<string, Series>} */
   const providers = new Map();
-  /** @type {Map<string, Series & { account: string }>} */
+  /** @type {Map<string, Series & { account: string, imported?: boolean }>} */
   const accounts = new Map();
   /** @returns {Omit<Series, 'provider'>} */
   const series = () => ({ tokens: 0, cost: 0, values: zeros(), requestValues: zeros(), costValues: zeros(), ...emptyTally() });
@@ -474,9 +589,9 @@ function summarize(range, unit, buckets, current, before, since) {
       let p = providers.get(row.provider);
       if (!p) providers.set(row.provider, p = { provider: row.provider, ...series() });
       book(p, i, t, tokens, usd);
-      const ak = rowKey(row.provider, row.account, '');
+      const ak = rowKey(row.provider, row.account, '', row.imported);
       let a = accounts.get(ak);
-      if (!a) accounts.set(ak, a = { provider: row.provider, account: row.account, ...series() });
+      if (!a) accounts.set(ak, a = { provider: row.provider, account: row.account, ...(row.imported ? { imported: true } : {}), ...series() });
       book(a, i, t, tokens, usd);
       const mk = rowKey(row.provider, '', row.model);
       let m = models.get(mk);
@@ -533,4 +648,26 @@ export function insightsRange(url) {
   const q = String(url || '').split('?')[1] || '';
   const range = new URLSearchParams(q).get('range');
   return range && INSIGHTS_RANGES.includes(range) ? range : DEFAULT_INSIGHTS_RANGE;
+}
+
+/**
+ * Whether a GET /teamclaude/insights URL asks for the imported history to be
+ * counted in the figures (`imported=1`).
+ * @param {string|undefined} url
+ */
+export function insightsImported(url) {
+  const q = String(url || '').split('?')[1] || '';
+  return new URLSearchParams(q).get('imported') === '1';
+}
+
+/**
+ * The moment a GET /teamclaude/insights URL says imported history has to be
+ * from before (`importedBefore`, epoch milliseconds), or null. A machine adding
+ * up several proxies sends it (fleet-insights.js).
+ * @param {string|undefined} url
+ */
+export function insightsImportedBefore(url) {
+  const q = String(url || '').split('?')[1] || '';
+  const ms = Number(new URLSearchParams(q).get('importedBefore') ?? NaN);
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
 }

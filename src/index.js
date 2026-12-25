@@ -2,11 +2,15 @@
 
 import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { parseArgs } from 'node:util';
 import { createWriteStream, existsSync } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
 import net from 'node:net';
-import { createDefaultConfig, loadOrCreateConfig, loadConfig, loadConfigPersistingIds, saveConfig, atomicConfigUpdate, withConfigLock, getConfigPath, getCrashLogPath, getQuotaSeriesPath, loadState, createStatePersister } from './config.js';
+import { createDefaultConfig, loadOrCreateConfig, loadConfig, loadConfigPersistingIds, saveConfig, atomicConfigUpdate, withConfigLock, getConfigPath, getCrashLogPath, getQuotaSeriesPath, getStatePath, getUsageImportPath, loadState, createStatePersister } from './config.js';
 import { loadQuotaSeries, saveQuotaSeries } from './quota-series.js';
+import { fmtTokens } from './dashboard.js';
+import { savedCoversFrom } from './usage-history.js';
+import { UsageImport, UsageImportError, createUsageImportReader, defaultT3CachePath, loadT3Usage, loadUsageImport, removeUsageImport, saveUsageImport } from './usage-import.js';
 import { installCrashHandlers } from './crash-log.js';
 import { stormRampSettings, AccountManager, distributionMode, accountRouting, isLongLived } from './account-manager.js';
 import { validateAdaptiveConfig } from './adaptive-distribution.js';
@@ -189,6 +193,7 @@ import {
 // reaches through a top-level `await`. The await suspends module evaluation at
 // the switch, so a const declared under the switch is still in the temporal
 // dead zone when the command body runs — keep them above the dispatch.
+const USAGE_COMMAND_HELP = 'Usage: teamclaude usage [import [--from PATH] [--apply] | undo]';
 const ROUTE_USAGE = [
   'Usage: teamclaude route [list]',
   '       teamclaude route add <name> --match "<glob>[,<glob>]" [--accounts "<name-or-index>[,...]"] [--bucket <quota-bucket>] [--color <name>]',
@@ -349,6 +354,14 @@ switch (command) {
     break;
   case 'probe':
     await probeCommand();
+    process.exit(0);
+    break;
+  case 'usage':
+    await usageCommand().catch(err => {
+      if (!(err instanceof UsageImportError)) throw err;
+      console.error(`Error: ${err.message}`);
+      process.exit(1);
+    });
     process.exit(0);
     break;
   case 'warmup':
@@ -1327,6 +1340,7 @@ async function serverCommand() {
       })),
     },
   });
+  hooks.getUsageImport = createUsageImportReader(getUsageImportPath());
   hooks.getQuotaExtra = () => ({ warmup: resolveWarmupConfig(config) });
 
   // A stored MITM chain that falls short (a host the accounts now need, or
@@ -3191,6 +3205,121 @@ async function probeCommand() {
   await notifyRunningServer(saved);
 }
 
+// ── usage ───────────────────────────────────────────────────
+
+/**
+ * What an import amounts to, for the terminal: when it runs from and to, and
+ * its responses, tokens and estimated API cost by provider and model.
+ * @param {UsageImport} imported
+ * @param {number|null} coversFrom  where the recorded history covers from
+ */
+function describeImport(imported, coversFrom) {
+  const all = imported.toHistory(coversFrom).insights('all');
+  /** @param {{ requests: number, tokens: number, cost: number|null }} r */
+  const figures = r => `${r.requests.toLocaleString('en-US').padStart(8)} responses ${fmtTokens(r.tokens).padStart(8)} tokens  ${r.cost == null ? 'no price' : '$' + r.cost.toFixed(2)}`;
+  const lines = [`  From ${all.sinceDay ?? '-'}, days by this machine's clock`];
+  for (const p of all.providers) {
+    lines.push(`  ${(p.provider === 'codex' ? 'Codex' : 'Claude').padEnd(26)}${figures(p)}`);
+    for (const m of all.models) if (m.provider === p.provider) lines.push(`    ${m.model.padEnd(24)}${figures(m)}`);
+  }
+  lines.push('  Dollars are what the tokens would cost on an API key, not money billed.');
+  return lines.join('\n');
+}
+
+/**
+ * `usage`, `usage import` and `usage undo`: the history from before recording
+ * began (usage-import.js). It writes only its own file, which a running server
+ * picks up by itself.
+ */
+async function usageCommand() {
+  const { values, positionals } = parseUsageArgs(args.slice(1));
+  const [sub] = positionals;
+  const path = getUsageImportPath();
+  if (sub === 'undo') {
+    const removed = await withUsageImportLock(path, async () => existsSync(path) && (await removeUsageImport(path), true));
+    console.log(removed
+      ? `Removed the imported usage (${path}). The recorded history was never changed.`
+      : 'Nothing to undo: no usage has been imported.');
+    return;
+  }
+
+  const recorded = savedCoversFrom((await loadState())?.usageHistory);
+  if (sub === undefined) {
+    const held = await loadUsageImport(path);
+    console.log(held?.slots.size ? `Imported from T3 Code:\n${describeImport(held, recorded)}` : 'No usage has been imported.');
+    console.log(`\n${USAGE_COMMAND_HELP}`);
+    return;
+  }
+
+  const source = values.from || defaultT3CachePath();
+  const found = await loadT3Usage(source);
+  const merge = async () => {
+    const imported = await loadUsageImport(path) ?? new UsageImport();
+    const until = imported.limit(recorded);
+    const result = imported.add(found.responses, until);
+    // With nothing recorded, where the first import stopped is kept even when
+    // it found nothing: the next one is to stop there too.
+    const settles = recorded == null && !existsSync(path);
+    if (values.apply && (result.added.length || settles)) await saveUsageImport(path, imported);
+    return { ...result, until };
+  };
+  // Another import between the read and the write would be lost, so a saving
+  // one holds the lock over both. A preview writes nothing, a lock included.
+  const { added, already, recorded: late, straddling, until } = await (values.apply ? withUsageImportLock(path, merge) : merge());
+  /** @param {number} n */
+  const n = n => n.toLocaleString('en-US');
+  console.log(`Reading ${source}`);
+  for (const w of found.warnings) console.log(`  Note: ${w}`);
+  /** @param {number} t */
+  const at = t => new Date(t).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  if (recorded == null) {
+    console.log(`${getStatePath()} has no recorded usage. Until it has, importing takes what is from before ${at(until)}.`);
+    console.log('  If this machine\'s proxy has some, set TEAMCLAUDE_CONFIG to the config it uses.');
+    console.log(`  ${n(late)} responses came after that and are left out`);
+  } else {
+    console.log(`Recorded usage covers from ${at(recorded)} (${getStatePath()})`);
+    console.log(`  ${n(late)} responses came after that, or within the hour before it, and are left out`);
+  }
+  if (straddling) console.log(`  ${n(straddling)} are too close to that for the import held to tell apart, and are left out`);
+  if (already) console.log(`  ${n(already)} were imported before`);
+  for (const [why, k] of Object.entries(found.skipped)) console.log(`  ${n(k)} rows not imported (${why})`);
+  if (!added.length) { console.log('\nNothing new to import.'); return; }
+
+  const fresh = new UsageImport();
+  fresh.add(added, until);
+  console.log(`\n${values.apply ? 'Imported' : 'Would import'}:\n${describeImport(fresh, recorded)}`);
+  if (!values.apply) { console.log('\nThis was a preview; nothing was saved. Add --apply to save it.'); return; }
+  console.log(`\nSaved to ${path}. A running proxy picks it up by itself.\nRemove it with: teamclaude usage undo`);
+}
+
+/**
+ * Run `fn` as the only `usage` command changing the import at `path`.
+ * @template T
+ * @param {string} path
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+async function withUsageImportLock(path, fn) {
+  try {
+    return await withConfigLock(path, fn, { strict: true });
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'LOCK_BUSY') throw err;
+    throw new UsageImportError('another usage import or undo is running; try again when it has finished');
+  }
+}
+
+/** @param {string[]} argv */
+function parseUsageArgs(argv) {
+  try {
+    const parsed = parseArgs({ args: argv, allowPositionals: true, options: { from: { type: 'string' }, apply: { type: 'boolean' } } });
+    const [sub, ...rest] = parsed.positionals;
+    const flags = Object.keys(parsed.values).length > 0;
+    if (!rest.length && (sub === 'import' || ((sub === undefined || sub === 'undo') && !flags))) return parsed;
+  } catch { /* an unknown flag, or --from without a path: the usage line says it */ }
+  console.error(USAGE_COMMAND_HELP);
+  return process.exit(1);
+}
+
 // ── warmup ──────────────────────────────────────────────────
 
 async function warmupCommand() {
@@ -4194,6 +4323,12 @@ Commands:
                       Schedule daily warm-up for a target reset in an IANA zone
   warmup rolling HH:MM --timezone Area/City
                       Anchor a continuous five-hour reset cadence in an IANA zone
+  usage               Show whether usage from T3 Code has been imported
+  usage import        Preview filling the Insights history with what this
+                      machine spent before the proxy began recording, read from
+                      T3 Code's usage cache (--apply to save it; --from PATH to
+                      read a copy of the cache). Safe to repeat
+  usage undo          Remove everything 'usage import' added
   api <path>          Call an API endpoint with account credentials
   callback login      Sign this install in to callback.net (prints a URL to
                       approve in any browser; --no-browser to not open one).
@@ -4225,7 +4360,8 @@ Options:
                       first (for a proxy that is not up yet)
   --org NAME|UUID     Disambiguate when an email spans multiple orgs (remove/priority/api)
   --from PATH         Credentials path (import, default: ~/.claude/.credentials.json;
-                      on macOS the default falls back to the Keychain)
+                      on macOS the default falls back to the Keychain), or T3
+                      Code's usage cache (usage import)
   --json JSON         Import from inline JSON (import), e.g.:
                       --json '{"accessToken":"...","refreshToken":"...","expiresAt":1234}'
   --log-to DIR        Log requests/responses to DIR (server, one file per request)

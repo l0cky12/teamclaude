@@ -41,6 +41,17 @@ export function getQuotaSeriesPath() {
 }
 
 /**
+ * Path to the usage imported from T3 Code (a sibling of the config). Kept out
+ * of the state file, which the running server rewrites: only the `usage`
+ * command writes this one, and undoing an import is deleting it
+ * (src/usage-import.js).
+ */
+export function getUsageImportPath() {
+  const cfg = getConfigPath();
+  return cfg.endsWith('.json') ? cfg.replace(/\.json$/, '.usage-import.json') : cfg + '.usage-import';
+}
+
+/**
  * Path to the crash log (a sibling of the config), where a fatal error is
  * recorded before the process exits.
  */

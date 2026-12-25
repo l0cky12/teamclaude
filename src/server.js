@@ -46,7 +46,7 @@ import { SyncStoreError } from './sync-store.js';
 import { RemovalRefused, serialQueue } from './account-removal.js';
 import { envVar, legacyControlUrl } from './brand.js';
 import { clientAgent, logsAfter, requestPrompt } from './event-log.js';
-import { insightsRange } from './usage-history.js';
+import { insightsImported, insightsImportedBefore, insightsRange } from './usage-history.js';
 import { CLIENTS, CLIENT_IDS, clientStatus, loopbackOrigin, parseClientIds, runClientAction } from './client-connect.js';
 import { fleetInsights, insightsScope, FleetCache } from './fleet-insights.js';
 import { createOpenRouterReader } from './openrouter.js';
@@ -1555,9 +1555,20 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
       // configured name, never an email or a token. `?scope=all` adds every
       // linked instance's own (fleet-insights.js); that one is operator only,
       // like the relay, since it reads the other machines with their keys.
+      // `?imported=1` counts the history imported from T3 Code (usage-import.js),
+      // which is otherwise only reported beside the figures, and
+      // `?importedBefore=` takes only what is older than that, for another
+      // machine summing this one with its own.
       if (req.method === 'GET' && /^\/teamclaude\/insights(\?|$)/.test(req.url || '')) {
-        const body = accountManager.usageHistory?.insights(insightsRange(req.url));
-        if (!body) {
+        const history = accountManager.usageHistory;
+        const imported = insightsImported(req.url);
+        const usageImport = await hooks.getUsageImport?.();
+        const range = insightsRange(req.url);
+        /** @param {number|null} before */
+        const read = before => history.insights(range, {
+          imported: usageImport?.toHistory(before == null ? history.coversFrom : Math.min(before, history.coversFrom ?? before)), include: imported,
+        });
+        if (!history) {
           res.writeHead(501, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'insights not supported' }));
           return;
@@ -1568,13 +1579,13 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
             res.end(JSON.stringify({ ok: false, error: 'a client key cannot reach linked instances' }));
             return;
           }
-          const fleet = await fleetInsights({ local: body, selfName: instanceName(config), peers: configuredPeers(config), cache: fleetInsightsCache });
+          const fleet = await fleetInsights({ range, local: read, coversFrom: history.coversFrom, imported, selfName: instanceName(config), peers: configuredPeers(config), cache: fleetInsightsCache });
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify(fleet));
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(body));
+        res.end(JSON.stringify(read(insightsImportedBefore(req.url))));
         return;
       }
 
@@ -7075,6 +7086,9 @@ export function readWithIdleTimeout(reader, ms) {
  * @returns {Promise<{ failed: string|null }>}
  */
 export async function streamResponse(webStream, res, accountIndex, accountManager, bodyWriter, onUsage = null, pinKey = null, model = null, onMessage = null, /** @type {((usage: Record<string, any>) => void)|null} */ onTotals = null, scanUsage = true) {
+  // The client dates what it reads from here on, and the usage is booked only
+  // at the end, which can be hours away.
+  const startedAt = Date.now();
   const reader = webStream.getReader();
   // A client that leaves while upstream is silent must not hold the pending
   // read — and with it the upstream socket and its admission permit — until
@@ -7163,7 +7177,7 @@ export async function streamResponse(webStream, res, accountIndex, accountManage
     // all (a ping and some text deltas, or an upstream error after the headers),
     // and recording those would report an observation that never happened.
     if (Object.keys(merged).length) {
-      accountManager.recordTokenUsage(accountIndex, pinKey, model, merged);
+      accountManager.recordTokenUsage(accountIndex, pinKey, model, merged, startedAt);
       onTotals?.(merged);
     }
     // Cancel upstream reader to stop consuming data nobody needs (and, on the

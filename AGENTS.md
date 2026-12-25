@@ -58,7 +58,7 @@ NixOS and Home Manager modules (`flake.nix`, `nix/`), and
   - Egress: `upstream-proxy`, `upstream-fetch`, `sx`, `egress-guard`, `mitm`,
     `x509`.
   - UI and control: `status-renderer`, `dashboard`, `mcp`, `mcp-tools`,
-    `config-ops`, `client-usage`, `session-titles`, `terminal-title`,
+    `config-ops`, `client-usage`, `usage-import`, `session-titles`, `terminal-title`,
     `early-log`, `event-log` (the dashboard's Logs page).
   - Infrastructure: `config` (`withConfigLock`, `atomicConfigUpdate`),
     `crash-log`, `event-loop-monitor`, `safe-text`, `updater`, `service`,

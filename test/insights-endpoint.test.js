@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { AccountManager } from '../src/account-manager.js';
 import { createProxyServer } from '../src/server.js';
+import { UsageImport } from '../src/usage-import.js';
 import { setUpstreamProxy, resolveUpstreamProxy, resetUpstreamProxy } from '../src/upstream-proxy.js';
 
 test.beforeEach(() => setUpstreamProxy(resolveUpstreamProxy({ upstreamProxy: false }, {})));
@@ -19,8 +20,8 @@ function listen(server) {
 // An upstream that answers a buffered request with one usage object, and a
 // streamed one the way Anthropic does: input and cache at message_start, the
 // final output at message_delta.
-/** @param {any} t */
-async function fixture(t) {
+/** @param {any} t @param {any} [hooks] */
+async function fixture(t, hooks) {
   const upstream = http.createServer(async (req, res) => {
     let body = '';
     for await (const c of req) body += c;
@@ -36,7 +37,7 @@ async function fixture(t) {
   });
   const upstreamPort = await listen(upstream);
   const am = new AccountManager([{ name: 'work', type: 'apikey', apiKey: 'fake' }], 0.98);
-  const proxy = createProxyServer(am, { proxy: {}, upstream: `http://127.0.0.1:${upstreamPort}` });
+  const proxy = createProxyServer(am, { proxy: {}, upstream: `http://127.0.0.1:${upstreamPort}` }, hooks);
   const port = await listen(proxy);
   t.after(() => { proxy.closeAllConnections(); proxy.close(); upstream.closeAllConnections(); upstream.close(); });
   return { am, url: `http://127.0.0.1:${port}` };
@@ -96,4 +97,84 @@ test('a backend account is booked under its host, a Codex one under codex', () =
   assert.deepEqual(d.accounts.map(a => [a.provider, a.account]).sort(),
     [['anthropic', 'main'], ['backend:api.deepseek.com', 'ds'], ['codex', 'cx']]);
   assert.equal(d.totals.requests, 3, 'an index with no account books nothing');
+});
+
+test('imported history is reported beside the figures, and counted in them only when asked', async t => {
+  const imported = new UsageImport();
+  const ts = Date.now() - 3 * 24 * 60 * 60 * 1000;
+  imported.add([{ id: 'aaaaaaaa', ts, provider: 'anthropic', model: 'claude-opus-5-5', tally: { requests: 1, input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } }], imported.limit(null));
+  const { url } = await fixture(t, { getUsageImport: async () => imported });
+  await send(url, { model: 'claude-opus-5-5' });
+  const read = async (/** @type {string} */ q) => (await fetch(`${url}/teamclaude/insights?range=7d${q}`)).json();
+
+  const beside = await read('');
+  assert.equal(beside.totals.requests, 1);
+  assert.equal(beside.imported.included, false);
+  assert.equal(beside.imported.requests, 1);
+  assert.equal(beside.imported.tokens, 1_000_000);
+  assert.equal(beside.imported.cost, 4);
+
+  const counted = await read('&imported=1');
+  assert.equal(counted.totals.requests, 2);
+  assert.equal(counted.imported.included, true);
+  assert.deepEqual(counted.accounts.map((/** @type {any} */ a) => a.account).sort(), ['(imported)', 'work']);
+
+  const again = await read('');
+  assert.deepEqual(again.totals, beside.totals, 'reading it counted did not change the recorded history');
+});
+
+test('a streamed response in both the import and the history is counted once', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const imported = new UsageImport();
+  /** @type {() => void} */
+  let release = () => {};
+  const held = new Promise(resolve => { release = () => resolve(undefined); });
+  const upstream = http.createServer(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { id: 'm1', usage: { input_tokens: 5, output_tokens: 1 } } })}\n\n`);
+    await held;
+    res.end(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+  });
+  const port = await listen(upstream);
+  const am = new AccountManager([{ name: 'work', type: 'apikey', apiKey: 'fake' }], 0.98);
+  const proxy = createProxyServer(am, { proxy: {}, upstream: `http://127.0.0.1:${port}` }, { getUsageImport: async () => imported });
+  const url = `http://127.0.0.1:${await listen(proxy)}`;
+  t.after(() => { proxy.closeAllConnections(); proxy.close(); upstream.closeAllConnections(); upstream.close(); });
+
+  // The CLI logs the response while it streams; the proxy books it, the first
+  // it ever books, when the stream has closed, three hours later. The import
+  // is run in between, when there is nothing recorded to go by.
+  const res = await fetch(`${url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'claude-opus-5-5', stream: true, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }) });
+  const logged = Date.now();
+  const same = { id: 'aaaaaaaa', ts: logged, provider: 'anthropic', model: 'claude-opus-5-5', tally: { requests: 1, input: 5, output: 1, cacheRead: 0, cacheWrite: 0 } };
+  t.mock.timers.tick(2 * 60 * 60 * 1000);
+  assert.equal(imported.add([same], imported.limit(am.usageHistory.coversFrom)).added.length, 1);
+  t.mock.timers.tick(60 * 60 * 1000);
+  release();
+  await res.text();
+  assert.equal(am.usageHistory.since, logged + 3 * 60 * 60 * 1000);
+  assert.equal(new UsageImport().add([same], imported.limit(am.usageHistory.coversFrom)).recorded, 1, 'an import after it knows too');
+  const d = await (await fetch(`${url}/teamclaude/insights?range=7d&imported=1`)).json();
+  assert.equal(d.totals.requests, 1);
+});
+
+test('a machine adding several up can ask for an import from before a moment only', async t => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const imported = new UsageImport();
+  imported.add([3, 5].map(days => ({ id: `aaaaaaa${days}`, ts: now - days * DAY, provider: 'anthropic', model: 'claude-opus-5-5', tally: { requests: 1, input: 1, output: 0, cacheRead: 0, cacheWrite: 0 } })), now);
+  const { url } = await fixture(t, { getUsageImport: async () => imported });
+  await send(url, { model: 'claude-opus-5-5' });
+  const read = async (/** @type {string|number} */ before) => (await (await fetch(`${url}/teamclaude/insights?range=7d&imported=1&importedBefore=${before}`)).json()).totals.requests;
+  assert.equal(await read(now - 4 * DAY), 2);
+  assert.equal(await read(now + DAY), 3, 'later than its own limit changes nothing');
+  assert.equal(await read('junk'), 3);
+});
+
+test('without an import the reply has no imported part', async t => {
+  const { url } = await fixture(t);
+  await send(url, { model: 'claude-opus-5-5' });
+  const d = await (await fetch(`${url}/teamclaude/insights?range=7d&imported=1`)).json();
+  assert.equal('imported' in d, false);
+  assert.equal(d.totals.requests, 1);
 });

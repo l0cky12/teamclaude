@@ -27,9 +27,17 @@
 // an answer that is not back within a short grace is read on in the
 // background while the sum goes on without it (state `pending`; the page asks
 // again in a moment). Without a cache every read asks every peer and waits.
+//
+// History imported from T3 Code (usage-import.js) is what RAN on a machine,
+// and a machine's work may have gone through another's proxy, which recorded
+// it. One proxy's import can so hold what another recorded. In the sum an
+// import therefore counts only up to where the first of the machines counted
+// began recording, not up to where its own did. That moment is known only
+// once the peers have answered, so those with an import are asked twice:
+// for their recorded history, then again with the moment.
 
 import { peerRequest } from './peers.js';
-import { dayKey } from './usage-history.js';
+import { dayKey, earliest } from './usage-history.js';
 
 /** @typedef {import('./usage-history.js').Insights} Insights */
 /** @typedef {import('./usage-history.js').Tally} Tally */
@@ -79,17 +87,19 @@ function tokensOf(t) {
 }
 
 /**
- * Ask one peer for its own insights over `range`.
+ * Ask one peer for its own insights over `range`. `more` is further query
+ * parameters about its imported history.
  * @param {Peer} peer
  * @param {string} range
+ * @param {string} more
  * @param {typeof peerRequest} request
  * @param {number} timeoutMs
  * @returns {Promise<{ data: Insights|null, state: FleetInstance['state'], error?: string }>}
  */
-async function readPeer(peer, range, request, timeoutMs) {
+async function readPeer(peer, range, more, request, timeoutMs) {
   let out;
   try {
-    out = await request(peer, 'insights?range=' + encodeURIComponent(range), { timeoutMs });
+    out = await request(peer, 'insights?range=' + encodeURIComponent(range) + more, { timeoutMs });
   } catch (err) {
     return { data: null, state: 'unreachable', error: /** @type {Error} */ (err).message };
   }
@@ -143,7 +153,7 @@ export class FleetCache {
    * one, or `pending`. A peer that has just failed is not asked, or waited
    * for, at all until its cooldown is over.
    * @param {Peer} peer
-   * @param {string} range
+   * @param {string} range  what was asked for: answers are kept apart by it
    * @param {(peer: Peer, range: string) => Promise<PeerRead>} fetch  one real read
    * @returns {Promise<PeerRead>}
    */
@@ -193,16 +203,61 @@ export class FleetCache {
 /**
  * This machine's insights plus every peer's. Read now, and waited for, unless
  * a `cache` is given (the proxy's own).
- * @param {{ local: Insights, selfName: string, peers: Peer[], request?: typeof peerRequest, timeoutMs?: number, cache?: FleetCache }} opts
+ *
+ * `local` gives this machine's insights over `range`, taking its imported
+ * history only from before the moment it is passed (null: its own limit).
+ * `coversFrom` is where this machine's recorded history covers from
+ * (UsageHistory.coversFrom). `imported` counts imported
+ * history in the figures, here and on the peers.
+ * @param {{
+ *   range: string, local: (importedBefore: number|null) => Insights, coversFrom: number|null, imported?: boolean,
+ *   selfName: string, peers: Peer[], request?: typeof peerRequest, timeoutMs?: number, cache?: FleetCache,
+ * }} opts
  * @returns {Promise<FleetInsights>}
  */
-export async function fleetInsights({ local, selfName, peers, request = peerRequest, timeoutMs = FLEET_PEER_TIMEOUT_MS, cache }) {
-  /** @param {Peer} p */
-  const ask = p => readPeer(p, local.range, request, timeoutMs);
-  const read = await Promise.all(peers.map(p => cache ? cache.read(p, local.range, (q) => ask(q)) : ask(p)));
+export async function fleetInsights({ range, local, coversFrom, imported = false, selfName, peers, request = peerRequest, timeoutMs = FLEET_PEER_TIMEOUT_MS, cache }) {
+  /** @param {Peer} p @param {string} more */
+  const ask = (p, more) => cache
+    ? cache.read(p, range + more, q => readPeer(q, range, more, request, timeoutMs))
+    : readPeer(p, range, more, request, timeoutMs);
+  let recorded = await Promise.all(peers.map(p => ask(p, '')));
+  // Null is an answer: nothing recorded. `since` is then the import's, which
+  // must not limit itself. Only a peer too old to say has it stand in.
+  /** @param {Insights|null} d */
+  const start = d => (d?.coversFrom === undefined ? d?.since : d.coversFrom) ?? null;
+  // Where each machine in the sum covers from, this one first. Only those in
+  // it count: what one that cannot be read has recorded is not there to be
+  // counted twice.
+  let starts = [coversFrom, ...recorded.map(r => r.state === 'ok' ? start(r.data) : null)];
+  const firstOf = () => starts.reduce((a, b) => earliest(a, b), null);
+  let first = firstOf();
+  /** @type {Insights} */
+  let mine;
+  // Each further round has a peer fewer, or a start that moved back because a
+  // long response ended meanwhile. The bound is for a peer that never settles:
+  // the last round leaves all imports out, as no limit is known to hold.
+  for (let rounds = peers.length + 3; ; rounds--) {
+    const read = await Promise.all(recorded.map(async (r, i) => {
+      // A peer with no import, or from before there were any, has said it all.
+      if (r.state !== 'ok' || !r.data?.imported || (!imported && start(r.data) === first)) return r;
+      const again = await ask(peers[i], (first == null ? '' : `&importedBefore=${first}`) + (imported ? '&imported=1' : ''));
+      // Not counting imports, the recorded figures stand by themselves; only
+      // the note of how much was imported has to wait for the second answer.
+      return imported || again.state === 'ok' ? again : { ...r, data: { ...r.data, imported: undefined } };
+    }));
+    recorded = read;
+    mine = local(first);
+    // The limit has to hold for the answers that are summed, not for the ones
+    // it was worked out from. A peer lost since is out of the sum and no longer
+    // limits the others.
+    starts = [mine, ...read.map(r => r.state === 'ok' ? r.data : null)].map((d, i) => d && earliest(starts[i], start(d)));
+    const now = firstOf();
+    if (now === first || rounds === 0) break;
+    first = rounds === 1 ? 1 : now;
+  }
   return mergeInsights([
-    { name: selfName, self: true, state: 'ok', data: local },
-    ...peers.map((p, i) => ({ name: p.name, self: false, ...read[i] })),
+    { name: selfName, self: true, state: 'ok', data: mine },
+    ...peers.map((p, i) => ({ name: p.name, self: false, ...recorded[i] })),
   ]);
 }
 
@@ -240,9 +295,11 @@ export function mergeInsights(parts) {
   /** @typedef {import('./usage-history.js').Series} Series */
   /** @type {Map<string, Series>} */
   const providers = new Map();
-  /** @type {Map<string, Series & { account: string }>} */
+  /** @type {Map<string, Series & { account: string, imported?: boolean }>} */
   const accounts = new Map();
   let splitDetail = true;
+  /** @type {import('./usage-history.js').ImportedSummary|undefined} */
+  let imported;
   /** @returns {Omit<Series, 'provider'>} */
   const series = () => ({ tokens: 0, cost: 0, values: zeros(), requestValues: zeros(), costValues: zeros(), requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   /** @type {Map<string, any>} */
@@ -302,6 +359,13 @@ export function mergeInsights(parts) {
     }
     cost.total += inst.cost;
     cost.unpricedTokens += inst.unpricedTokens;
+    if (d.imported && typeof d.imported === 'object') {
+      const im = d.imported;
+      imported ??= { included: local.imported?.included ?? im.included === true, since: null, sinceDay: null, requests: 0, tokens: 0, cost: 0, unpricedTokens: 0 };
+      if (typeof im.since === 'number' && (imported.since == null || im.since < imported.since)) imported.since = im.since;
+      if (typeof im.sinceDay === 'string' && (imported.sinceDay == null || im.sinceDay < imported.sinceDay)) imported.sinceDay = im.sinceDay;
+      for (const k of /** @type {const} */ (['requests', 'tokens', 'cost', 'unpricedTokens'])) imported[k] += num(im[k]);
+    }
 
     // A machine from before the per-provider counts sends a provider's
     // tokens and cost only. Its models have always carried their requests
@@ -334,9 +398,9 @@ export function mergeInsights(parts) {
     // Accounts by provider and name: an account synced to several machines
     // (credential-sync.js) is one account, spending on each of them.
     for (const a of Array.isArray(d.accounts) ? d.accounts : []) {
-      const key = a.provider + '\u0000' + a.account;
+      const key = a.provider + '\u0000' + a.account + (a.imported ? '\u0000imported' : '');
       let e = accounts.get(key);
-      if (!e) accounts.set(key, e = { provider: a.provider, account: a.account, ...series() });
+      if (!e) accounts.set(key, e = { provider: a.provider, account: a.account, ...(a.imported ? { imported: true } : {}), ...series() });
       addRow(e, a);
     }
     for (const m of Array.isArray(d.models) ? d.models : []) {
@@ -381,5 +445,6 @@ export function mergeInsights(parts) {
     scope: 'all',
     instances,
     splitDetail,
+    ...(imported ? { imported } : {}),
   };
 }

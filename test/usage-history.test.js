@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  savedCoversFrom,
   UsageHistory, dayKey, addDays, dayStart, insightsRange, tallyTokens,
   HISTORY_DAYS, HISTORY_HOURS, HISTORY_ROW_CAP, OVERFLOW_MODEL, UNKNOWN_MODEL, DEFAULT_INSIGHTS_RANGE,
 } from '../src/usage-history.js';
@@ -282,4 +283,42 @@ test('each provider and account carries its requests, cost and token kinds per b
   assert.deepEqual(grok?.requestValues.slice(-2), [1, 0]);
   assert.deepEqual(grok?.costValues.slice(-2), [0, 0]);
   assert.equal(grok?.output, 20);
+});
+
+test('a history covers from when its earliest response began, also saved, restored and added up', () => {
+  const HOUR_MS = 60 * 60 * 1000;
+  const now = Date.now();
+  const h = new UsageHistory({ now: () => now });
+  assert.equal(h.coversFrom, null);
+  assert.equal(savedCoversFrom(h.exportState()), null);
+  const entry = { provider: 'anthropic', account: 'max', model: 'claude-opus-5-5', usage: { input_tokens: 1 } };
+  h.record({ ...entry, startedAt: now - HOUR_MS });
+  h.record({ ...entry, startedAt: now - 3 * HOUR_MS });
+  h.record(entry);
+  assert.deepEqual([h.since, h.coversFrom], [now, now - 3 * HOUR_MS]);
+  const saved = JSON.parse(JSON.stringify(h.exportState()));
+  assert.equal(savedCoversFrom(saved), now - 3 * HOUR_MS);
+  const back = new UsageHistory({ now: () => now });
+  back.restore(saved);
+  assert.equal(back.coversFrom, now - 3 * HOUR_MS);
+  assert.equal(new UsageHistory({ now: () => now }).plus(h).coversFrom, now - 3 * HOUR_MS);
+  // Saved by a version that did not keep it.
+  const older = { ...saved };
+  delete older.firstStart;
+  assert.equal(savedCoversFrom(older), now);
+  const old = new UsageHistory({ now: () => now });
+  old.restore(older);
+  assert.equal(old.coversFrom, now);
+});
+
+test('a saved history that does not say when it began covers from its first day, wherever the proxy runs', () => {
+  const row = ['anthropic', 'max', 'claude-opus-5-5', 1, 1, 0, 0, 0];
+  const first = dayKey(Date.now() - 3 * 24 * 60 * 60 * 1000);
+  const saved = { v: 1, days: { [dayKey(Date.now())]: [row], [first]: [row], '2001-01-01': [], '2001-99-99': [row], junk: [row] }, hours: {} };
+  const from = savedCoversFrom(saved);
+  assert.equal(from, Date.parse(`${first}T00:00:00+14:00`), 'a day without usage, or that is no day, does not count');
+  const back = new UsageHistory();
+  back.restore({ ...saved, days: { [first]: [row] } });
+  assert.ok(from != null && back.coversFrom != null && from <= back.coversFrom);
+  assert.equal(savedCoversFrom({ v: 1, days: { [first]: [] }, hours: {} }), null);
 });
