@@ -2,6 +2,8 @@
 
 How TeamClaude learns each account's quota, the two optional background jobs, an API-key account's prepaid credit, and what happens when everything is spent.
 
+On the dashboard's **Quota usage** page, choose **Show email** beneath an account name to see its full sign-in address. Choose **Hide email** to hide it sooner. Each row hides its address automatically 15 seconds after you reveal it.
+
 ## How quota is observed
 
 TeamClaude is **passive** by default: it reads `anthropic-ratelimit-unified-*` headers off the responses that flow through it. An account that hasn't served a request yet shows unknown quota until rotation first reaches it.
