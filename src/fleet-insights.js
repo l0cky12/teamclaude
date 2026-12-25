@@ -221,8 +221,10 @@ export async function fleetInsights({ range, local, coversFrom, imported = false
     ? cache.read(p, range + more, q => readPeer(q, range, more, request, timeoutMs))
     : readPeer(p, range, more, request, timeoutMs);
   let recorded = await Promise.all(peers.map(p => ask(p, '')));
-  /** @param {Insights|null} d  from a peer that may not know `coversFrom` */
-  const start = d => d?.coversFrom ?? d?.since ?? null;
+  // Null is an answer: nothing recorded. `since` is then the import's, which
+  // must not limit itself. Only a peer too old to say has it stand in.
+  /** @param {Insights|null} d */
+  const start = d => (d?.coversFrom === undefined ? d?.since : d.coversFrom) ?? null;
   // Where each machine in the sum covers from, this one first. Only those in
   // it count: what one that cannot be read has recorded is not there to be
   // counted twice.
@@ -232,7 +234,8 @@ export async function fleetInsights({ range, local, coversFrom, imported = false
   /** @type {Insights} */
   let mine;
   // Each further round has a peer fewer, or a start that moved back because a
-  // long response ended meanwhile. The bound is for a peer that never settles.
+  // long response ended meanwhile. The bound is for a peer that never settles:
+  // the last round leaves all imports out, as no limit is known to hold.
   for (let rounds = peers.length + 3; ; rounds--) {
     const read = await Promise.all(recorded.map(async (r, i) => {
       // A peer with no import, or from before there were any, has said it all.
@@ -250,7 +253,7 @@ export async function fleetInsights({ range, local, coversFrom, imported = false
     starts = [mine, ...read.map(r => r.state === 'ok' ? r.data : null)].map((d, i) => d && earliest(starts[i], start(d)));
     const now = firstOf();
     if (now === first || rounds === 0) break;
-    first = now;
+    first = rounds === 1 ? 1 : now;
   }
   return mergeInsights([
     { name: selfName, self: true, state: 'ok', data: mine },

@@ -313,7 +313,8 @@ test('an import survives its file, and a damaged file is an error rather than an
   assert.equal(JSON.stringify(await loadUsageImport(path)), JSON.stringify(imported));
 
   for (const bad of ['{', '{}', '{"v":2}', '{"v":1,"until":1,"slots":{},"ids":"abc"}', '{"v":1,"until":1,"slots":{"5":"nope"},"ids":""}',
-    JSON.stringify({ ...imported.toJSON(), ids: '' }), JSON.stringify({ ...imported.toJSON(), slots: {} })]) {
+    JSON.stringify({ ...imported.toJSON(), ids: '' }), JSON.stringify({ ...imported.toJSON(), slots: {} }),
+    '{"v":1,"until":1,"slots":{"5":"[[\\"anthropic\\",\\"claude-opus-5-5\\",0,10,0,0,0]]"},"ids":""}']) {
     await writeFile(path, bad);
     await assert.rejects(loadUsageImport(path), UsageImportError, bad);
   }
@@ -344,4 +345,14 @@ test('a running server sees an import and an undo without a restart, and says on
   assert.equal(await read(), null);
   assert.equal(warnings.length, 1);
   assert.deepEqual(await readdir(join(path, '..')), ['import.json']);
+});
+
+test('where an import that found nothing stopped keeps nothing out once recording says where to stop', () => {
+  const ten = Date.UTC(2026, 2, 10, 10, 10);
+  const imported = new UsageImport();
+  imported.add([], imported.limit(null, { now: () => ten + DAY }));
+  const { responses } = readT3Usage(cache({ a: { p: 'claude', r: [row({ ts: ten - 69 * 60 * 1000, output: 1, id: 'msg_1:req_1' })] } }));
+  const { added, straddling } = imported.add(responses, imported.limit(ten));
+  assert.deepEqual([added.length, straddling], [1, 0]);
+  assert.equal(imported.toHistory(ten, { now: () => ten + DAY }).insights('all').totals.requests, 1);
 });

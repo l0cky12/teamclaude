@@ -307,6 +307,8 @@ export class UsageImport {
    *   many are but share a slot with it
    */
   add(responses, until) {
+    // Where an import that found nothing stopped says nothing about its slots.
+    if (!this.ids.size) this.until = 0;
     const whole = this.until > until ? Math.floor(until / SLOT_MS) * SLOT_MS : until;
     /** @type {ImportedResponse[]} */
     const added = [];
@@ -379,9 +381,9 @@ export class UsageImport {
       try { rows = JSON.parse(text); } catch { rows = null; }
       if (!Number.isInteger(Number(slot)) || !Array.isArray(rows)) throw new UsageImportError('a damaged usage import');
       for (const r of rows) {
-        if (!Array.isArray(r) || typeof r[0] !== 'string' || typeof r[1] !== 'string') throw new UsageImportError('a damaged usage import');
-        out._add(Number(slot), r[0], r[1], { requests: count(r[2]), input: count(r[3]), output: count(r[4]), cacheRead: count(r[5]), cacheWrite: count(r[6]) });
-        requests += count(r[2]);
+        if (!Array.isArray(r) || typeof r[0] !== 'string' || typeof r[1] !== 'string' || !Number.isSafeInteger(r[2]) || r[2] < 1) throw new UsageImportError('a damaged usage import');
+        out._add(Number(slot), r[0], r[1], { requests: r[2], input: count(r[3]), output: count(r[4]), cacheRead: count(r[5]), cacheWrite: count(r[6]) });
+        requests += r[2];
       }
     }
     // Every response in the rows has its id, and one without would be taken

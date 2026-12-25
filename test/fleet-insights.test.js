@@ -637,12 +637,26 @@ test('a long response that ends while the machines are being read still limits e
 
 test('a peer that covers from ever earlier does not keep the read going for ever', async () => {
   const now = Date.now();
-  const desk = machine(now, { began: now - DAY });
-  let began = now - 2 * DAY;
+  const desk = machine(now, { began: now - DAY, imported: [now - 7 * DAY] });
+  let began = now - DAY;
   const m = await fleetInsights({
     range: '30d', local: b => desk.insights(b, true), coversFrom: desk.since, imported: true, selfName: 'desk',
     peers: [{ name: 'odd', url: 'http://h:1', apiKey: 'k' }],
-    request: async (_peer, path) => machine(now, { began: began -= HOUR, imported: [now - 20 * DAY] }).answer(path),
+    request: async (_peer, path) => machine(now, { began: began -= DAY, imported: [now - 20 * DAY] }).answer(path),
   });
-  assert.deepEqual(m.instances.map(i => i.state), ['ok', 'ok']);
+  assert.deepEqual(m.instances.map(i => [i.state, i.requests]), [['ok', 1], ['ok', 1]], 'with no limit that holds, no import is counted');
+});
+
+test('an import on a machine that has recorded nothing is counted', async () => {
+  const now = Date.now();
+  const idle = machine(now, { began: null, imported: [now - 5 * DAY] });
+  const desk = machine(now, { began: now - 2 * DAY });
+  /** @param {ReturnType<typeof machine>} self @param {ReturnType<typeof machine>} other */
+  const read = async (self, other) => (await fleetInsights({
+    range: '30d', local: b => self.insights(b, true), coversFrom: self.since, imported: true, selfName: 'self',
+    peers: [{ name: 'other', url: 'http://h:1', apiKey: 'k' }], request: async (_peer, path) => other.answer(path),
+  })).instances.map(i => i.requests);
+  assert.deepEqual(await read(idle, machine(now, { began: null })), [1, 0]);
+  assert.deepEqual(await read(idle, desk), [1, 1]);
+  assert.deepEqual(await read(desk, idle), [1, 1]);
 });
