@@ -37,7 +37,7 @@
 // for their recorded history, then again with the moment.
 
 import { peerRequest } from './peers.js';
-import { dayKey } from './usage-history.js';
+import { dayKey, earliest } from './usage-history.js';
 
 /** @typedef {import('./usage-history.js').Insights} Insights */
 /** @typedef {import('./usage-history.js').Tally} Tally */
@@ -223,17 +223,18 @@ export async function fleetInsights({ range, local, coversFrom, imported = false
   let recorded = await Promise.all(peers.map(p => ask(p, '')));
   /** @param {Insights|null} d  from a peer that may not know `coversFrom` */
   const start = d => d?.coversFrom ?? d?.since ?? null;
-  // Only machines in the sum count: what one that cannot be read has recorded
-  // is not in it to be counted twice.
-  const firstOf = () => {
-    const starts = [coversFrom, ...recorded.map(r => r.state === 'ok' ? start(r.data) : null)].filter(s => typeof s === 'number');
-    return starts.length ? Math.min(...starts) : null;
-  };
+  // Where each machine in the sum covers from, this one first. Only those in
+  // it count: what one that cannot be read has recorded is not there to be
+  // counted twice.
+  let starts = [coversFrom, ...recorded.map(r => r.state === 'ok' ? start(r.data) : null)];
+  const firstOf = () => starts.reduce((a, b) => earliest(a, b), null);
   let first = firstOf();
-  /** @type {PeerRead[]} */
-  let read;
-  for (;;) {
-    read = await Promise.all(recorded.map(async (r, i) => {
+  /** @type {Insights} */
+  let mine;
+  // Each further round has a peer fewer, or a start that moved back because a
+  // long response ended meanwhile. The bound is for a peer that never settles.
+  for (let rounds = peers.length + 3; ; rounds--) {
+    const read = await Promise.all(recorded.map(async (r, i) => {
       // A peer with no import, or from before there were any, has said it all.
       if (r.state !== 'ok' || !r.data?.imported || (!imported && start(r.data) === first)) return r;
       const again = await ask(peers[i], (first == null ? '' : `&importedBefore=${first}`) + (imported ? '&imported=1' : ''));
@@ -241,16 +242,19 @@ export async function fleetInsights({ range, local, coversFrom, imported = false
       // the note of how much was imported has to wait for the second answer.
       return imported || again.state === 'ok' ? again : { ...r, data: { ...r.data, imported: undefined } };
     }));
-    // A peer lost since the first answer is out of the sum, and no longer
-    // limits the others. Each further round has one peer fewer, so this ends.
-    recorded = recorded.map((r, i) => read[i].state === 'ok' ? r : read[i]);
+    recorded = read;
+    mine = local(first);
+    // The limit has to hold for the answers that are summed, not for the ones
+    // it was worked out from. A peer lost since is out of the sum and no longer
+    // limits the others.
+    starts = [mine, ...read.map(r => r.state === 'ok' ? r.data : null)].map((d, i) => d && earliest(starts[i], start(d)));
     const now = firstOf();
-    if (now === first) break;
+    if (now === first || rounds === 0) break;
     first = now;
   }
   return mergeInsights([
-    { name: selfName, self: true, state: 'ok', data: local(first) },
-    ...peers.map((p, i) => ({ name: p.name, self: false, ...read[i] })),
+    { name: selfName, self: true, state: 'ok', data: mine },
+    ...peers.map((p, i) => ({ name: p.name, self: false, ...recorded[i] })),
   ]);
 }
 

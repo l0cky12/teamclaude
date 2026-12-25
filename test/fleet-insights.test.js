@@ -605,3 +605,44 @@ test('a machine too old to say where its history covers from still limits the ot
   });
   assert.equal(m.totals.requests, 3, 'one recorded on each, and the import from before both');
 });
+
+test('a long response that ends while the machines are being read still limits every import', async () => {
+  const now = Date.now();
+  const importer = () => machine(now, { began: now - 2 * DAY, imported: [now - 10 * DAY, now - 20 * DAY] });
+  // What the other machine says before and after its response of 15 days ago,
+  // which the import may hold too, is booked.
+  const before = machine(now, { began: now - DAY, imported: [now - 25 * DAY] });
+  const after = machine(now, { began: now - 15 * DAY, imported: [now - 25 * DAY] });
+  const want = [1 + 1, 1 + 1];
+
+  const laptop = importer();
+  /** @type {string[]} */
+  const asked = [];
+  const peerMoved = await fleetInsights({
+    range: '30d', local: b => laptop.insights(b, true), coversFrom: laptop.since, imported: true, selfName: 'laptop',
+    peers: [{ name: 'server', url: 'http://h:1', apiKey: 'k' }],
+    request: async (_peer, path) => { asked.push(path); return (asked.length === 1 ? before : after).answer(path); },
+  });
+  assert.deepEqual(peerMoved.instances.map(i => i.requests), want);
+  assert.equal(asked.length, 3);
+
+  let booked = false;
+  const selfMoved = await fleetInsights({
+    range: '30d', local: b => (booked ? after : before).insights(b, true), coversFrom: before.since, imported: true, selfName: 'server',
+    peers: [{ name: 'laptop', url: 'http://h:1', apiKey: 'k' }],
+    request: async (_peer, path) => { booked = true; return laptop.answer(path); },
+  });
+  assert.deepEqual(selfMoved.instances.map(i => i.requests), want);
+});
+
+test('a peer that covers from ever earlier does not keep the read going for ever', async () => {
+  const now = Date.now();
+  const desk = machine(now, { began: now - DAY });
+  let began = now - 2 * DAY;
+  const m = await fleetInsights({
+    range: '30d', local: b => desk.insights(b, true), coversFrom: desk.since, imported: true, selfName: 'desk',
+    peers: [{ name: 'odd', url: 'http://h:1', apiKey: 'k' }],
+    request: async (_peer, path) => machine(now, { began: began -= HOUR, imported: [now - 20 * DAY] }).answer(path),
+  });
+  assert.deepEqual(m.instances.map(i => i.state), ['ok', 'ok']);
+});

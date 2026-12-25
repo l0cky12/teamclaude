@@ -310,3 +310,15 @@ test('a history covers from when its earliest response began, also saved, restor
   old.restore(older);
   assert.equal(old.coversFrom, now);
 });
+
+test('a saved history that does not say when it began covers from its first day, wherever the proxy runs', () => {
+  const row = ['anthropic', 'max', 'claude-opus-5-5', 1, 1, 0, 0, 0];
+  const first = dayKey(Date.now() - 3 * 24 * 60 * 60 * 1000);
+  const saved = { v: 1, days: { [dayKey(Date.now())]: [row], [first]: [row], '2001-01-01': [], '2001-99-99': [row], junk: [row] }, hours: {} };
+  const from = savedCoversFrom(saved);
+  assert.equal(from, Date.parse(`${first}T00:00:00+14:00`), 'a day without usage, or that is no day, does not count');
+  const back = new UsageHistory();
+  back.restore({ ...saved, days: { [first]: [row] } });
+  assert.ok(from != null && back.coversFrom != null && from <= back.coversFrom);
+  assert.equal(savedCoversFrom({ v: 1, days: { [first]: [] }, hours: {} }), null);
+});

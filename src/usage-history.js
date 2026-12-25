@@ -215,7 +215,7 @@ function rowKey(provider, account, model, imported = false) {
  * @param {number|null|undefined} a
  * @param {number|null|undefined} b
  */
-function earliest(a, b) {
+export function earliest(a, b) {
   if (a == null) return b ?? null;
   return b == null || a < b ? a : b;
 }
@@ -228,11 +228,26 @@ function savedTime(v) {
 /**
  * The moment a saved history covers from (see UsageHistory.coversFrom), read
  * without restoring it: `usage import` needs only this of the state file.
+ *
+ * Without `since` it is the earliest saved day, as in restore(). The proxy may
+ * run in another time zone than this process (a container's is UTC), so that
+ * day starts here when it starts first anywhere: never later than the proxy
+ * says, or the import would take what the proxy then leaves out.
  * @param {unknown} saved
  */
 export function savedCoversFrom(saved) {
   const s = /** @type {Partial<SavedHistory>|null|undefined} */ (saved);
-  const since = savedTime(s?.since);
+  let since = savedTime(s?.since);
+  if (since == null) {
+    const reader = new UsageHistory();
+    for (const [key, rows] of Object.entries(s?.days ?? {})) {
+      const began = DAY_KEY_RE.test(key) ? Date.parse(`${key}T00:00:00+14:00`) : NaN;
+      /** @type {Bucket} */
+      const bucket = new Map();
+      reader._restoreRows(bucket, rows);
+      if (bucket.size && !Number.isNaN(began)) since = earliest(since, began);
+    }
+  }
   return since == null ? null : earliest(since, savedTime(s?.firstStart));
 }
 

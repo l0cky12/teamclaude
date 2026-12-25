@@ -321,7 +321,8 @@ export class UsageImport {
       this._add(Math.floor(r.ts / SLOT_MS), r.provider, r.model, r.tally);
       added.push(r);
     }
-    if (added.length) this.until = Math.max(this.until, until);
+    // The first import settles it even when it finds nothing (see `limit`).
+    if (added.length || !this.until) this.until = Math.max(this.until, until);
     return { added, already, recorded, straddling };
   }
 
@@ -370,6 +371,7 @@ export class UsageImport {
       throw new UsageImportError('a damaged usage import');
     }
     const out = new UsageImport();
+    let requests = 0;
     out.until = s.until;
     for (let i = 0; i < s.ids.length; i += ID_LENGTH) out.ids.add(s.ids.slice(i, i + ID_LENGTH));
     for (const [slot, text] of Object.entries(s.slots)) {
@@ -379,8 +381,12 @@ export class UsageImport {
       for (const r of rows) {
         if (!Array.isArray(r) || typeof r[0] !== 'string' || typeof r[1] !== 'string') throw new UsageImportError('a damaged usage import');
         out._add(Number(slot), r[0], r[1], { requests: count(r[2]), input: count(r[3]), output: count(r[4]), cacheRead: count(r[5]), cacheWrite: count(r[6]) });
+        requests += count(r[2]);
       }
     }
+    // Every response in the rows has its id, and one without would be taken
+    // in, and counted, a second time.
+    if (requests !== out.ids.size) throw new UsageImportError('a damaged usage import');
     return out;
   }
 }
@@ -438,7 +444,9 @@ export function createUsageImportReader(path, { warn = message => console.error(
     }
     if (current !== version) {
       try {
-        held = await loadUsageImport(path);
+        const read = await loadUsageImport(path);
+        // One that found nothing only marks where later ones are to stop.
+        held = read?.ids.size ? read : null;
       } catch (err) {
         warn(`Imported usage left out: ${/** @type {Error} */ (err).message}`);
         held = null;

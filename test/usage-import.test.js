@@ -312,7 +312,8 @@ test('an import survives its file, and a damaged file is an error rather than an
   assert.ok(!(await readFile(path, 'utf-8')).includes('msg_'), 'no response id is written out');
   assert.equal(JSON.stringify(await loadUsageImport(path)), JSON.stringify(imported));
 
-  for (const bad of ['{', '{}', '{"v":2}', '{"v":1,"until":1,"slots":{},"ids":"abc"}', '{"v":1,"until":1,"slots":{"5":"nope"},"ids":""}']) {
+  for (const bad of ['{', '{}', '{"v":2}', '{"v":1,"until":1,"slots":{},"ids":"abc"}', '{"v":1,"until":1,"slots":{"5":"nope"},"ids":""}',
+    JSON.stringify({ ...imported.toJSON(), ids: '' }), JSON.stringify({ ...imported.toJSON(), slots: {} })]) {
     await writeFile(path, bad);
     await assert.rejects(loadUsageImport(path), UsageImportError, bad);
   }
@@ -333,6 +334,11 @@ test('a running server sees an import and an undo without a restart, and says on
   assert.equal(await read(), first, 'an unchanged file is not read again');
   await removeUsageImport(path);
   assert.equal(await read(), null);
+  const empty = new UsageImport();
+  empty.add([], empty.limit(null));
+  await saveUsageImport(path, empty);
+  assert.equal(await read(), null, 'one that found nothing is not shown as an import');
+  await removeUsageImport(path);
   await writeFile(path, 'junk');
   assert.equal(await read(), null);
   assert.equal(await read(), null);

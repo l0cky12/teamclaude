@@ -3246,7 +3246,7 @@ async function usageCommand() {
   const recorded = savedCoversFrom((await loadState())?.usageHistory);
   if (sub === undefined) {
     const held = await loadUsageImport(path);
-    console.log(held ? `Imported from T3 Code:\n${describeImport(held, recorded)}` : 'No usage has been imported.');
+    console.log(held?.slots.size ? `Imported from T3 Code:\n${describeImport(held, recorded)}` : 'No usage has been imported.');
     console.log(`\n${USAGE_COMMAND_HELP}`);
     return;
   }
@@ -3257,7 +3257,10 @@ async function usageCommand() {
     const imported = await loadUsageImport(path) ?? new UsageImport();
     const until = imported.limit(recorded);
     const result = imported.add(found.responses, until);
-    if (values.apply && result.added.length) await saveUsageImport(path, imported);
+    // With nothing recorded, where the first import stopped is kept even when
+    // it found nothing: the next one is to stop there too.
+    const settles = recorded == null && !existsSync(path);
+    if (values.apply && (result.added.length || settles)) await saveUsageImport(path, imported);
     return { ...result, until };
   };
   // Another import between the read and the write would be lost, so a saving

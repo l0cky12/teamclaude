@@ -153,3 +153,34 @@ test('a cache that cannot be read, or a mistyped command, fails and saves nothin
   }
   assert.deepEqual((await readdir(f.dir)).sort(), filesBefore);
 });
+
+test('with nothing recorded and nothing to import, where the import stopped is still kept', async t => {
+  const f = await fixture(t);
+  await rm(f.state);
+  const cache = JSON.parse(await readFile(f.cache, 'utf8'));
+  const rows = cache.files['/x.jsonl'].r;
+  const recent = [Date.now(), ...rows[0].slice(1)];
+  cache.files['/x.jsonl'].r = [recent];
+  await writeFile(f.cache, JSON.stringify(cache));
+
+  assert.match(f.run('import', '--from', f.cache).stdout, /Nothing new to import/);
+  assert.ok(!(await readdir(f.dir)).includes('teamclaude.usage-import.json'), 'a preview keeps nothing');
+  assert.match(f.run('import', '--from', f.cache, '--apply').stdout, /Nothing new to import/);
+  const kept = JSON.parse(await readFile(f.imported, 'utf8'));
+  assert.ok(kept.until > 0 && kept.until < recent[0]);
+  assert.match(f.run().stdout, /No usage has been imported/);
+
+  // As if that had been run two days ago, with a response from since then.
+  await writeFile(f.imported, JSON.stringify({ ...kept, until: f.since + 3 * DAY }));
+  cache.files['/x.jsonl'].r = [...rows, [f.since + 4 * DAY, ...rows[0].slice(1, 8), 'msg_4:req_4', ...rows[0].slice(9)]];
+  await writeFile(f.cache, JSON.stringify(cache));
+  assert.match(f.run('import', '--from', f.cache, '--apply').stdout, /1 responses came after that[\s\S]*Imported:[\s\S]*3 responses/);
+  assert.match(f.run('undo').stdout, /Removed/);
+});
+
+test('a recorded history that does not say when it began still limits the import', async t => {
+  const f = await fixture(t);
+  const day = new Date(f.since).toISOString().slice(0, 10);
+  await writeFile(f.state, JSON.stringify({ usageHistory: { v: 1, days: { [day]: [['anthropic', 'max', 'claude-opus-5-5', 1, 1, 0, 0, 0]] }, hours: {} } }));
+  assert.match(f.run('import', '--from', f.cache).stdout, /Recorded usage covers from[\s\S]*1 responses came after that/);
+});
