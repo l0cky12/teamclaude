@@ -32,7 +32,7 @@ import { createUsageRecorder, resolveUsageDimensions, usageDimensionHeaderNames 
 import { responsesEventUsage, isResponsesBody, normalizeResponsesUsage } from './responses-usage.js';
 import { classificationPath } from './classification-path.js';
 import { serveManagementMcp } from './mcp-tools.js';
-import { codexSpentWindows, isAccountWideCodexWindow } from './codex-quota.js';
+import { codexSpentResetAt, codexSpentWindows, isAccountWideCodexWindow } from './codex-quota.js';
 import { atomicConfigUpdate, getConfigPath, getStatePath } from './config.js';
 import { readUpdateView, readUpdater, updateFiles, writeUpdateRequest } from './host-update.js';
 import { changeDashboardSetting, ConfigOpError, addClientKey, addPeer, clientKeyNames, peerAddress, removePeer, revokeClientKey, setInstanceAddress, setInstanceName, setOpenRouterKey, setOutsideSpendHidePercent, setProbeSeconds, showClientKey, setThreshold, thresholdRatio } from './config-ops.js';
@@ -5159,6 +5159,43 @@ export function resetSignal(resetAt, now = Date.now()) {
   };
 }
 
+/**
+ * The same refusal for the Codex CLI, which reads neither form above. It ends a
+ * turn as a usage limit only on `error.type: usage_limit_reached`; any other 429
+ * it retries, sleeping out a retry-after of hours with the turn still open.
+ *
+ * The reset has to be in the `x-codex-*` headers as well as the body. Codex
+ * passes them on as the account's current limits, T3 Code snoozes a thread until
+ * the latest reset among the full ones, and a window a reading leaves out keeps
+ * its last value. So both positions are stated: the pool's reset as a full
+ * window, and the other zeroed, which is how this API says "not applicable".
+ * Without that, one account's spent week outlived the other's return.
+ *
+ * Null for any other provider, and when no reset is known: that refusal is worth
+ * a retry in a minute, which Codex does not do after a usage limit.
+ *
+ * @param {string|null|undefined} provider
+ * @param {number|null} resetAt absolute epoch ms of the real reset, or null
+ * @param {number} [now]
+ * @returns {{ headers: Record<string, string>, error: { type: string, resets_at: number, resets_in_seconds: number } } | null}
+ */
+export function codexLimitSignal(provider, resetAt, now = Date.now()) {
+  if (provider !== 'codex' || resetAt == null || !(resetAt > now)) return null;
+  const at = Math.ceil(resetAt / 1000);
+  // The pool's reset is not one account's window, so its length says which kind.
+  const minutes = resetAt - now <= 5 * 3600_000 ? 300 : 10080;
+  return {
+    headers: {
+      'x-codex-primary-used-percent': '100',
+      'x-codex-primary-window-minutes': String(minutes),
+      'x-codex-primary-reset-at': String(at),
+      'x-codex-secondary-used-percent': '0',
+      'x-codex-secondary-window-minutes': '0',
+    },
+    error: { type: 'usage_limit_reached', resets_at: at, resets_in_seconds: Math.ceil((resetAt - now) / 1000) },
+  };
+}
+
 // ── A refusal reported inside a 200 stream ───────────────────────────────────
 //
 // Every failover in forwardRequest keys on the upstream status, and the
@@ -5187,10 +5224,12 @@ const SSE_UNCOMMITTED_EVENTS = new Set(['response.created', 'response.queued', '
  *   capacity", the case this exists for.
  * - `server_error` — the Responses API's own 5xx, reported in-band.
  * - `rate_limit_exceeded` — a throttle that arrived after the 200.
+ * - `usage_limit_reached` — the ChatGPT plan's own limit. It is this account's
+ *   alone, so a sibling is the one thing that can answer.
  * - `overloaded_error` — Anthropic's `error.type` for a 529 reported inside a
  *   stream that had already opened.
  */
-export const STREAM_FAILURE_CODES = new Set(['server_is_overloaded', 'server_error', 'rate_limit_exceeded', 'overloaded_error']);
+export const STREAM_FAILURE_CODES = new Set(['server_is_overloaded', 'server_error', 'rate_limit_exceeded', 'usage_limit_reached', 'overloaded_error']);
 
 // The in-band failures that would have been a 5xx or a 429 as a status - the
 // provider's, not the request's - so a stream that reports one delivered
@@ -5766,16 +5805,18 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
       const resetAt = wait ? wait.resetAt ?? Date.now() + wait.seconds * 1000 : Date.now() + 5000;
       const reset = new Date(resetAt).toISOString();
       const signal = resetSignal(wait?.resetAt ?? null);
+      const codex = codexLimitSignal(ctx.provider, wait?.resetAt ?? null);
       if (!res.headersSent) {
         res.writeHead(429, {
           'Content-Type': 'application/json',
           'retry-after': String(Math.max(1, Math.ceil((resetAt - Date.now()) / 1000))),
           'anthropic-ratelimit-reset-requests': reset,
           ...signal.headers,
+          ...codex?.headers,
         });
         res.end(JSON.stringify({
           type: 'error',
-          error: { type: 'rate_limit_error', message: `Pinned account is unavailable (rate-limited, errored, or already tried). Next account resets at ${reset}.${signal.suffix}` },
+          error: { type: 'rate_limit_error', message: `Pinned account is unavailable (rate-limited, errored, or already tried). Next account resets at ${reset}.${signal.suffix}`, ...codex?.error },
         }));
       }
       return;
@@ -5882,11 +5923,13 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
     accountManager.events?.add({ kind: 'rotation', type: 'exhausted', provider: ctx.provider ?? null, reason: 'all_exhausted', message: `All accounts exhausted: answered 429, retry after ${retryAfter}s` });
     const enabledCandidates = candidates.filter(a => !a.disabled);
     const signal = resetSignal(wait.resetAt);
+    const codex = codexLimitSignal(ctx.provider, wait.resetAt);
     res.writeHead(429, {
       'Content-Type': 'application/json',
       'retry-after': String(retryAfter),
       'anthropic-ratelimit-reset-requests': new Date(resetAt).toISOString(),
       ...signal.headers,
+      ...codex?.headers,
     });
     res.end(JSON.stringify({
       type: 'error',
@@ -5896,6 +5939,7 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
           ? `All accounts reached usage limits. Next account resets at ${new Date(resetAt).toISOString()}.`
           : exhaustedMessage(candidates, ctx.model, retryAfter)) + signal.suffix,
         details: exhaustedDetails(candidates, retryAfter, wait.resetAt),
+        ...codex?.error,
       },
     }));
     return;
@@ -6270,7 +6314,14 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
           // later request for it pays one refusal here before it rotates.
           console.log(`[TeamClaude] ${safeLine(spentCodexWindows.join(', '), 80)} spent on "${account.name}" — switching account for this request`);
         } else {
-          const hold = accountLimitWait(upstreamRes.headers, accountLimited ? 3600 : 60);
+          // A Codex refusal names its clock in the spent window alone. It only
+          // shortens the fallback: past that, the quota gate keeps the account
+          // out, and the lapsed hold is what lets it be asked again if its
+          // window is reset early.
+          const windowEnds = codexSpentResetAt(rl);
+          const untilReset = windowEnds != null && windowEnds > Date.now()
+            ? Math.ceil((windowEnds - Date.now()) / 1000) : Infinity;
+          const hold = accountLimitWait(upstreamRes.headers, Math.min(accountLimited ? 3600 : 60, untilReset));
           // Name the spent window when the headers said which: "which one" is
           // the first thing an operator asks of a rejection, and a 5-hour
           // window reads very differently from a weekly one. A model-scoped
