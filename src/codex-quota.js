@@ -292,9 +292,15 @@ export function parseCodexActiveLimit(headers) {
  * @param {Record<string, string>} headers Rate-limit headers from the response.
  * @returns {number|null} ms epoch
  */
-export function codexSpentResetAt(headers) {
+export function codexSpentResetAt(headers, familyOnly = false) {
   const quota = parseCodexQuota(headers);
   const resets = [];
+  if (familyOnly) {
+    const active = parseCodexActiveLimit(headers);
+    const spent = (quota.modelBuckets ?? []).filter(b => isSpent(b.utilization));
+    const bucket = spent.find(b => b.slug === active) ?? (spent.length === 1 ? spent[0] : null);
+    return bucket?.resetAt ?? null;
+  }
   if (isSpent(quota.unified5h) && quota.unified5hReset != null) resets.push(quota.unified5hReset);
   if (isSpent(quota.unified7d) && quota.unified7dReset != null) resets.push(quota.unified7dReset);
   return resets.length ? Math.max(...resets) : null;

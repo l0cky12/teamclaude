@@ -92,20 +92,20 @@ also includes both headers; request-scoped model refusals keep their existing
 backoff behavior. Clients that understand these reset headers can schedule a
 retry instead of asking for a manual restart.
 
-Codex can also report a reset in a structured usage error via `resets_at` or
-`resets_in_seconds`, including in the final pre-output stream refusal. When
-headers omit the clock, the proxy uses that reset. Routing and credential
-cooldowns alone do not produce a Codex quota reading.
+Codex can report a reset in a structured usage error via `resets_at` or
+`resets_in_seconds`, including in a stream before output. A shorter
+`retry-after` cannot bring that reset forward. A spent model-family weekly
+window contributes its reset to this request and leaves other models available.
+Each account's own switch thresholds determine which windows block it.
 
-The Codex CLI reads neither of those forms, so a Codex request gets the same
-facts in Codex's own. When the reset is a real clock, `error.type` is
-`usage_limit_reached` with `resets_at` (epoch seconds) and `resets_in_seconds`,
-and the `x-codex-primary-*` headers report one full window that ends at that
-reset, with the secondary window zeroed. Codex then ends the turn at once as a
-usage limit instead of sleeping on the `retry-after`, and T3 Code resumes the
-thread when the first account is back, not when the last one is. The full window
-describes the pool, not one account. A plan that refused this model is excluded from the reset calculation. With no reset known, the answer stays a
-`rate_limit_error` that Codex retries.
+When the pool runs out, the proxy reports the first compatible quota reset
+as `error.type` `usage_limit_reached` with `resets_at` (epoch seconds) and
+`resets_in_seconds`. The `x-codex-primary-*` headers report one full window
+ending at that reset. The secondary window is zeroed to clear any stale
+reading. This lets Codex end the turn promptly and gives T3 Code the pool's
+reset for scheduling. Plans that refused the model are excluded. Routing and
+credential cooldowns alone do not produce a Codex quota reading. With no
+known clock, Codex gets a retryable `rate_limit_error`.
 
 ## Billing refusals
 
@@ -478,6 +478,7 @@ New conversations and requests without a session start with the most quota left
 in the eligible priority tier. The tightest reported limit wins within each
 account (5-hour, weekly, model family, token, request or backend utilization).
 For example, 20% weekly usage and 90% session usage leave 10% available.
+For Codex, the ranking includes the active model bucket when its mapping is known.
 This compares percentages across plans. Missing readings count as zero used,
 and ties use the usual rotation order. Expiry pressure only breaks ties.
 

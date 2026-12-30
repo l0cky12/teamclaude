@@ -626,6 +626,7 @@ for (const stream of [false, true]) {
       const now = Math.floor(Date.now() / 1000);
       await withFleet(t, ['one', 'two'], (_acct, res, seen) => {
         const short = (seen.length === 1) === shortFirst;
+        if (shortFirst) res.setHeader('retry-after', '30');
         const error = { type: 'usage_limit_reached', code: 'usage_limit_reached',
           ...(short ? { resets_at: now + 600 } : { resets_at: now * 1000, resets_in_seconds: 7200 }) };
         if (stream) {
@@ -646,4 +647,27 @@ for (const stream of [false, true]) {
       });
     });
   }
+}
+
+for (const stream of [false, true]) {
+  test(`a Codex family refusal retains its reset without parking other models (stream=${stream})`, async t => {
+    const reset = Math.floor(Date.now() / 1000) + 7200;
+    await withFleet(t, ['one', 'two'], (_acct, res) => {
+      res.writeHead(stream ? 200 : 429, {
+        'content-type': stream ? 'text/event-stream' : 'application/json',
+        'x-codex-active-limit': 'premium',
+        'x-codex-premium-secondary-used-percent': '100',
+        'x-codex-premium-secondary-window-minutes': '10080',
+        'x-codex-premium-secondary-reset-at': String(reset),
+      });
+      const error = { type: 'usage_limit_reached', code: 'usage_limit_reached' };
+      res.end(stream ? sse({ type: 'error', error }) : JSON.stringify({ error }));
+    }, async ({ am, proxyPort, seen, ended }) => {
+      const { status, body } = await codexPost(proxyPort, ended);
+      assert.equal(status, 429);
+      assert.equal(seen.length, 2);
+      assert.ok(am.accounts.every(a => a.status === 'active' && !a.rateLimitedUntil));
+      assert.equal(JSON.parse(body).error.resets_at, reset);
+    });
+  });
 }

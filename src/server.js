@@ -5617,6 +5617,23 @@ function accountLimitWait(headers, fallbackSeconds, now = Date.now()) {
   return future.length ? Math.max(1, (Math.max(...future) - now) / 1000) : fallbackSeconds;
 }
 
+/** Share the reset calculation between HTTP and pre-output stream refusals.
+ * A family clock belongs to this request, never to the whole subscription.
+ * @param {any} ctx @param {number} index @param {Headers} headers
+ * @param {Record<string,string>} limits @param {number|null} bodyReset
+ * @param {boolean} familyOnly @param {number} fallback */
+function refusalWait(ctx, index, headers, limits, bodyReset, familyOnly, fallback) {
+  const now = Date.now();
+  const windowEnd = codexSpentResetAt(limits, familyOnly);
+  const windowWait = windowEnd && windowEnd > now ? (windowEnd - now) / 1000 : 0;
+  const bodyWait = bodyReset && bodyReset > now ? (bodyReset - now) / 1000 : 0;
+  // An account-wide window keeps gating after the short revalidation hold.
+  const delay = windowWait ? Math.min(3600, windowWait) : bodyWait || fallback;
+  const hold = Math.max(accountLimitWait(headers, delay, now), bodyWait, familyOnly ? windowWait : 0);
+  if (familyOnly && hold > 0) (ctx.familyResets ??= new Map()).set(index, now + hold * 1000);
+  return { hold, now };
+}
+
 export async function forwardRequest(req, res, body, accountManager, upstream, retryCount, hooks, reqId, ctx, logDir, sx, useSx) {
   const maxRetries = accountManager.accounts.length;
   // This function is exported, so a caller may hand us a ctx built elsewhere.
@@ -5899,7 +5916,7 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
     const kept = ctx.pinKey ? accountManager.cordonKeeps(ctx.pinKey, ctx.model) : null;
     const candidates = candidateAccounts(accountManager, ctx.model, ctx.provider)
       .map((/** @type {Record<string, any>} */ a) => (kept?.has(a.index) ? { ...a, cordoned: false } : a));
-    const wait = retryWait(accountManager, candidates, ctx.model);
+    const wait = retryWait(accountManager, candidates, ctx.model, ctx.familyResets);
     const retryAfter = wait.seconds;
     // The absolute reset for `anthropic-ratelimit-reset-requests`, from the same
     // clock as the retry-after; the untimed fallback is that many seconds away.
@@ -6325,22 +6342,11 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
         if (fableRejected) {
           console.log(`[TeamClaude] Fable weekly exhausted on "${account.name}" — switching account for this Fable request`);
         } else if (codexFamilyRejected) {
-          // The same shape as the Fable case: this request moves to another
-          // account and the account itself is left alone. Unlike Fable, selection
-          // does not yet skip the account for this model family afterwards, so a
-          // later request for it pays one refusal here before it rotates.
+          refusalWait(ctx, account.index, upstreamRes.headers, rl, codexErrorReset(codexLimit), true, 0);
           console.log(`[TeamClaude] ${safeLine(spentCodexWindows.join(', '), 80)} spent on "${account.name}" — switching account for this request`);
         } else {
-          // A Codex refusal names its clock in the spent window alone. It only
-          // shortens the fallback: past that, the quota gate keeps the account
-          // out, and the lapsed hold is what lets it be asked again if its
-          // window is reset early.
-          const windowEnds = codexSpentResetAt(rl);
-          const bodyReset = codexErrorReset(codexLimit);
-          const now = Date.now();
-          const fallback = windowEnds != null && windowEnds > now ? Math.min(3600, (windowEnds - now) / 1000)
-            : bodyReset != null && bodyReset > now ? (bodyReset - now) / 1000 : accountLimited ? 3600 : 60;
-          const hold = accountLimitWait(upstreamRes.headers, fallback, now);
+          const { hold, now } = refusalWait(ctx, account.index, upstreamRes.headers, rl,
+            codexErrorReset(codexLimit), false, accountLimited ? 3600 : 60);
           // Name the spent window when the headers said which: "which one" is
           // the first thing an operator asks of a rejection, and a 5-hour
           // window reads very differently from a weekly one. A model-scoped
@@ -6792,10 +6798,11 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
         if (clientGone(res)) { await peeked.cancel(); ctx.abandoned = true; return; }
         if (ctx.provider === 'codex' && peeked.failureCode === 'usage_limit_reached') {
           await peeked.cancel();
-          const now = Date.now();
-          const reset = codexSpentResetAt(rateLimitHeaders) ?? peeked.resetAt;
-          const fallback = reset != null && reset > now ? (reset - now) / 1000 : 3600;
-          accountManager.markRateLimited(account.index, accountLimitWait(upstreamRes.headers, fallback, now), now);
+          const spent = codexSpentWindows(rateLimitHeaders);
+          const familyOnly = spent.length > 0 && !spent.some(isAccountWideCodexWindow);
+          const { hold, now } = refusalWait(ctx, account.index, upstreamRes.headers, rateLimitHeaders,
+            peeked.resetAt, familyOnly, familyOnly ? 0 : 3600);
+          if (!familyOnly) accountManager.markRateLimited(account.index, hold, now);
           ctx.tried.add(account.index);
           return forwardRequest(req, res, body, accountManager, upstream, retryCount + 1, hooks, reqId, ctx, logDir, sx, route);
         }
@@ -7673,7 +7680,7 @@ function blockingResets(accountManager, account, model) {
   /** @type {any[]} */
   const resets = [account.rateLimitedUntil];
 
-  if (q.unified5h != null && q.unified5h >= accountManager.thresholdFor('unified5h')) {
+  if (q.unified5h != null && q.unified5h >= accountManager.thresholdFor('unified5h', account)) {
     resets.push(q.unified5hReset);
   }
 
@@ -7687,7 +7694,7 @@ function blockingResets(accountManager, account, model) {
   // reason: naming the family reset beside a block the shared weekly produced
   // tells the operator a week-long wait clears tomorrow.
   const bucket = accountManager._weeklyBucketFor(model);
-  const weeklyThreshold = accountManager.thresholdFor(bucket);
+  const weeklyThreshold = accountManager.thresholdFor(bucket, account);
   const weekly = accountManager._governingWeekly(account, model);
   if (weekly != null && weekly >= weeklyThreshold) {
     if (q[bucket] != null && q[bucket] >= weeklyThreshold) resets.push(q[`${bucket}Reset`]);
@@ -7706,8 +7713,8 @@ function blockingResets(accountManager, account, model) {
     ? 1 - q.tokensRemaining / q.tokensLimit : null;
   const requests = q.requestsLimit != null && q.requestsRemaining != null
     ? 1 - q.requestsRemaining / q.requestsLimit : null;
-  if ((tokens != null && tokens >= accountManager.thresholdFor('tokens'))
-      || (requests != null && requests >= accountManager.thresholdFor('requests'))) {
+  if ((tokens != null && tokens >= accountManager.thresholdFor('tokens', account))
+      || (requests != null && requests >= accountManager.thresholdFor('requests', account))) {
     resets.push(q.resetsAt);
   }
 
@@ -7784,9 +7791,10 @@ export function computeRetryAfter(accountManager, candidates, model = null) {
  * @param {import('./account-manager.js').AccountManager} accountManager
  * @param {Record<string, any>[]} candidates
  * @param {string|null|undefined} [model]
+ * @param {Map<number, number>} [familyResets]
  * @returns {{ seconds: number, resetAt: number | null, quota: boolean }}
  */
-export function retryWait(accountManager, candidates, model = null) {
+export function retryWait(accountManager, candidates, model = null, familyResets = undefined) {
   const now = Date.now();
   let soonest = Infinity;
   let soonestResetAt = null;
@@ -7795,7 +7803,7 @@ export function retryWait(accountManager, candidates, model = null) {
     if (acct.disabled || acct.cordoned || acct.status === 'error') continue;
     // A plan that refused this model cannot recover when a quota window rolls.
     if ((accountManager.modelDenial(acct, model)?.until ?? 0) > now) continue;
-    let blockedFor = 0;
+    let blockedFor = Math.max(0, (familyResets?.get(acct.index) ?? 0) - now);
     for (const reset of blockingResets(accountManager, acct, model)) {
       const ms = new Date(reset).getTime() - now;
       // Skips what will not parse (NaN fails both comparisons) and what has

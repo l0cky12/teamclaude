@@ -64,3 +64,15 @@ test('remaining compares the entire priority tier before expiry pressure', () =>
   am.markRateLimited(1, 600);
   assert.equal(am.affinityPinnedElsewhere('new', 0), false);
 });
+
+test('remaining counts the active Codex model bucket only for its model', () => {
+  const am = new AccountManager(['a', 'b'].map(name => ({ name, provider: 'codex', type: 'oauth' })),
+    1, { distributeSessions: 'remaining' });
+  for (const a of am.accounts) {
+    a.quota.unified7d = a.index ? 0.4 : 0.1;
+    a.quota.codexModelLimits = { demo: 'premium' };
+    a.quota.codexModelBuckets = { premium: { utilization: a.index ? 0.5 : 0.97, resetAt: Date.now() + 3600000 } };
+  }
+  assert.equal(am.previewRouteIndex('demo', 'codex'), 1);
+  assert.equal(am.previewRouteIndex('other', 'codex'), 0);
+});

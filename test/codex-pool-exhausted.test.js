@@ -131,3 +131,15 @@ test('routing cooldowns do not report a spent Codex subscription', async () => {
   assert.equal(error.type, 'rate_limit_error');
   assert.equal(res.headers.has('x-codex-primary-used-percent'), false);
 });
+
+test('only windows above the account threshold delay the pool reset', async () => {
+  const reset = Date.now() + 2 * HOUR;
+  const { error } = await refusal({ setup: am => {
+    am.switchThreshold = 0.98;
+    for (const a of am.accounts) {
+      a.switchThreshold = 1;
+      Object.assign(a.quota, { unified5h: 1, unified5hReset: reset, unified7d: 0.99, unified7dReset: Date.now() + 5 * DAY });
+    }
+  } });
+  assert.equal(error.resets_at, Math.ceil(reset / 1000));
+});

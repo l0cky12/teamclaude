@@ -6257,6 +6257,16 @@ export class AccountManager {
     return weekly == null ? null : Math.round(weekly * 100);
   }
 
+  /** Tightest known utilization for a new conversation.
+   * @param {Record<string, any>} account @param {string|null} model @param {number} now */
+  _placementUsage(account, model, now) {
+    const q = account.quota;
+    const slug = model && q.codexModelLimits?.[safeLine(model, 64).toLowerCase()];
+    const bucket = slug && q.codexModelBuckets?.[slug];
+    const used = bucket && (bucket.resetAt == null || bucket.resetAt > now) ? bucket.utilization : 0;
+    return Math.max(this._maxUtilization(account, model), q.backend?.utilization ?? 0, used ?? 0);
+  }
+
   /**
    * Pick the best available account by selection order, WITHOUT mutating state:
    *   1. lowest `priority` value (operator-controlled; default 0, lower = preferred)
@@ -6313,7 +6323,7 @@ export class AccountManager {
         : (pressure < bestPressure || (pressure === bestPressure && weeklyReset < bestReset));
       // Compare the tightest reported window, then use the usual reset order.
       const used = this.distributionMode === 'remaining'
-        ? Math.max(this._maxUtilization(account, model), account.quota.backend?.utilization ?? 0) : 0;
+        ? this._placementUsage(account, model, now) : 0;
       if (priority < bestPriority || (priority === bestPriority && (used < bestUsed || (used === bestUsed && better)))) {
         bestUsed = used;
         bestPriority = priority;
