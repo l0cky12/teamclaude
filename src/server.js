@@ -6178,7 +6178,7 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
     // proxy's HTML page) is relayed as it arrives, not held until it ends.
     if ((upstreamRes.status === 400 || upstreamRes.status === 402) && !res.headersSent
         && isJsonContentType(upstreamRes.headers.get('content-type'))) {
-      const inspected = await inspectBillingError(upstreamBody);
+      const inspected = await inspectBillingError(upstreamBody, upstreamRes.status);
       upstreamBody = inspected.body;
       if (inspected.billingError) {
         await upstreamBody?.cancel();
@@ -6775,10 +6775,11 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
         upstreamBody = peeked.body;
         if (peeked.failureCode && !accountManager.isPaused(alt.index)) {
           await peeked.cancel();
-          ctx.streamFailureHopped = true;
+          // Only an explicit account limit can justify walking more siblings.
+          ctx.streamFailureHopped = peeked.failureCode !== 'usage_limit_reached';
           ctx.hopTo = alt.index;
           ctx.tried.add(account.index);
-          console.log(`[TeamClaude] Stream failed inside a ${upstreamRes.status} on "${account.name}" (${peeked.failureCode}) — failing over once to "${alt.name}"`);
+          console.log(`[TeamClaude] Stream failed inside a ${upstreamRes.status} on "${account.name}" (${peeked.failureCode}) — failing over to "${alt.name}"`);
           if (clientGone(res)) { ctx.abandoned = true; return; }
           return forwardRequest(req, res, body, accountManager, upstream, retryCount + 1, hooks, reqId, ctx, logDir, sx, route);
         }

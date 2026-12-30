@@ -72,11 +72,12 @@ export function distributionMode(setting) {
     if (value === 'adaptive') return 'adaptive';
     if (value === 'affinity') return 'affinity';
     if (value === 'drain') return 'drain';
+    if (value === 'remaining') return 'remaining';
     if (value === 'load') return 'load';
     if (['off', 'false', 'no', '0'].includes(value)) return 'off';
     if (!EVEN_SPELLINGS.includes(value) && !warnedDistributeValues.has(value)) {
       warnedDistributeValues.add(value);
-      console.warn(`[TeamClaude] distributeSessions: unrecognised value ${JSON.stringify(setting)}, distributing evenly (valid: true, false, "adaptive", "affinity", "drain", "load")`);
+      console.warn(`[TeamClaude] distributeSessions: unrecognised value ${JSON.stringify(setting)}, distributing evenly (valid: true, false, "adaptive", "affinity", "drain", "load", "remaining")`);
     }
     return 'even';
   }
@@ -947,7 +948,7 @@ export class AccountManager {
     // there is one record per fleet. Empty and unread unless the setting is on.
     /** @type {CompactAsks} */
     this.compactAsks = new CompactAsks();
-    // 'off' | 'even' | 'adaptive' | 'affinity' | 'drain' | 'load'. `distributeSessions`
+    // 'off' | 'even' | 'adaptive' | 'affinity' | 'drain' | 'load' | 'remaining'. `distributeSessions`
     // stays a boolean beside it ("is distribution on at all") because the status
     // readout, the TUI header and the remote dashboard all ask only that
     // question. 'drain' answers no: it routes sessions as 'off' does.
@@ -2712,6 +2713,7 @@ export class AccountManager {
    * @returns {Record<string, any>|null}
    */
   _selectUntagged(exclude, model, advisorModel) {
+    if (this.distributionMode === 'remaining') return this._pickBestAvailable(exclude, model, advisorModel);
     const banded = this._bandedCandidates(exclude, model, advisorModel);
     if (banded.length === 0) return null;
     const topPriority = Math.min(...banded.map(a => a.priority || 0));
@@ -2759,7 +2761,7 @@ export class AccountManager {
       // conversation to stay put until the account is out of usage. A pin past
       // its threshold that the preference may spend on still serves; its turn
       // records the fallback episode the same way as the pin below does.
-      if (this.distributionMode === 'affinity') {
+      if (this.distributionMode === 'affinity' || this.distributionMode === 'remaining') {
         if (fallback) {
           this._noteFallback(this._cursorKey(model, null, this._selectingProvider ?? DEFAULT_PROVIDER),
             { account: pinned, paid: fallback === 'paid' }, model, false, advisorModel, true);
@@ -2925,6 +2927,7 @@ export class AccountManager {
    * @param {boolean} [announce]
    * @returns {Record<string, any>|null} */
   _pickLeastLoaded(exclude = null, model = null, advisorModel = null, purpose = 'placement', announce = false) {
+    if (this.distributionMode === 'remaining') return this._pickBestAvailable(exclude, model, advisorModel);
     if (this.distributionMode === 'load') {
       return this._pickLeastLoadedEven(exclude, model, advisorModel, { byRequests: true });
     }
@@ -4530,7 +4533,7 @@ export class AccountManager {
       const pinned = this.accounts[idx];
       if (!pinned || exclude?.has(idx)) continue;
       if (this.unavailableReason(pinned, model, advisorModel) !== 'cordoned') continue;
-      if (this.distributionMode === 'affinity') return pinned;
+      if (this.distributionMode === 'affinity' || this.distributionMode === 'remaining') return pinned;
       if (this.expiryRouting?.enabled && this.expiryRouting?.preempt
           && this._pinRolledOver(sessionId, pinned, model)) return null;
       const betterExists = this.accounts.some(a =>
@@ -6282,6 +6285,7 @@ export class AccountManager {
     if (this.distributionMode === 'drain') return this._drainOrder(exclude, model, advisorModel)[0] ?? null;
     /** @type {Record<string, any>|null} */
     let best = null;
+    let bestUsed = Infinity;
     let bestPriority = Infinity;
     let bestPressure = Infinity;
     let bestReset = Infinity;
@@ -6304,7 +6308,11 @@ export class AccountManager {
       const better = this.preferSoonestWeeklyReset
         ? (weeklyReset < bestReset || (weeklyReset === bestReset && pressure < bestPressure))
         : (pressure < bestPressure || (pressure === bestPressure && weeklyReset < bestReset));
-      if (priority < bestPriority || (priority === bestPriority && better)) {
+      // Compare the tightest reported window, then use the usual reset order.
+      const used = this.distributionMode === 'remaining'
+        ? Math.max(this._maxUtilization(account, model), account.quota.backend?.utilization ?? 0) : 0;
+      if (priority < bestPriority || (priority === bestPriority && (used < bestUsed || (used === bestUsed && better)))) {
+        bestUsed = used;
         bestPriority = priority;
         bestPressure = pressure;
         bestReset = weeklyReset;

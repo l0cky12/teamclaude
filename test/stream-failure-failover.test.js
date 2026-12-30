@@ -187,13 +187,13 @@ test('a refusal reported inside a 200 stream hops once to a sibling', async (t) 
 // allowance, so this is the refusal a second account is most likely to answer.
 test('a usage limit reported inside a 200 stream hops to a sibling', async (t) => {
   const SPENT = { type: 'response.failed', sequence_number: 2, response: { id: 'resp_1', object: 'response', status: 'failed', error: { code: 'usage_limit_reached', message: 'The usage limit has been reached' }, usage: null } };
-  await withFleet(t, ['one', 'two'], (acct, res, seen) => {
+  await withFleet(t, ['one', 'two', 'three'], (acct, res, seen) => {
     sseHead(res);
-    if (acct === seen[0]) return res.end(sse(CREATED, SPENT));
+    if (seen.length < 3) return res.end(sse(CREATED, SPENT));
     res.end(sse(CREATED, DELTA, COMPLETED));
   }, async ({ proxyPort, seen, ended }) => {
     const { body } = await codexPost(proxyPort, ended);
-    assert.equal(new Set(seen).size, 2, 'the sibling was asked');
+    assert.equal(new Set(seen).size, 3, 'both spent siblings were skipped');
     assert.equal(body, sse(CREATED, DELTA, COMPLETED), "the client reads exactly the sibling's stream");
   });
 });
