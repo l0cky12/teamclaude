@@ -7,11 +7,8 @@
 // linked instance (peers.js) it does it for that machine too, so one page can
 // put every machine of yours on the same store.
 //
-// The sign-in is the same poll-token flow the CLI runs (callback-auth.js): the
-// server asks for a poll token, the page shows the approval link, and the
-// server polls until the link is approved in any browser. Nothing has to come
-// back to this machine, so it works the same for a linked instance whose
-// address the browser cannot reach. The page asks how it went with `status`.
+// callback.net returns a code in the browser. Only the machine that began
+// the sign-in holds the PKCE verifier needed to exchange it.
 //
 // One sign-in at a time, and none while signed in: switching the store an
 // install syncs with is done by signing out first, on purpose, so a sign-in
@@ -51,25 +48,12 @@ const WHOAMI_TIMEOUT_MS = 5000;
  * @property {AbortController} controller
  * @property {Exclude<SyncSignInState, 'unknown'>} state
  * @property {string | null} error
+ * @property {(code: string) => void} [submit]
  * @property {Promise<unknown>} [firstPass]  the pass a successful sign-in starts
  */
 
 /** A refusal the page may show as it is. */
 export class AccountSyncError extends Error {}
-
-/**
- * A `sleep` for loginCallback that a cancel cuts short.
- * @param {AbortSignal} signal
- * @returns {(ms: number) => Promise<void>}
- */
-function abortableSleep(signal) {
-  return (ms) => new Promise((resolve, reject) => {
-    if (signal.aborted) { reject(abortError()); return; }
-    const t = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
-    const onAbort = () => { clearTimeout(t); reject(abortError()); };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
 
 /**
  * One line for the page. callback-auth.js already strips what callback.net
@@ -87,10 +71,7 @@ function abortError() {
 }
 
 /**
- * A `fetch` for loginCallback that a cancel also aborts mid-request: the poll
- * is a long poll, and a cancel should not wait it out. Where AbortSignal.any
- * is missing (Node before 20.3) the request keeps its own timeout, and the
- * cancel takes effect at the next pause instead.
+ * Cancel in-flight token exchanges along with the browser sign-in.
  * @param {typeof fetch} fetchImpl
  * @param {AbortSignal} signal
  * @returns {typeof fetch}
@@ -293,7 +274,7 @@ export class WebAccountSync {
    * epoch the sign-in began in (callback-auth.js saveCallbackTokenIn), so a
    * sign-out at any point either refuses it or waits for it and then deletes
    * it: a late save can never turn sync back on behind a sign-out.
-   * @returns {Promise<{ id: string, url: string, lifetimeSeconds: number }>}
+   * @returns {Promise<{ id: string, url: string }>}
    */
   async start() {
     const saves = this._saves;
@@ -318,13 +299,23 @@ export class WebAccountSync {
     const entry = { id, controller, state: 'waiting', error: null };
     this._current = entry;
 
-    /** @type {(v: { url: string, lifetimeSeconds: number }) => void} */
+    /** @type {(v: { url: string }) => void} */
     let prompted = () => {};
-    /** @type {Promise<{ url: string, lifetimeSeconds: number }>} */
+    /** @type {Promise<{ url: string }>} */
     const prompt = new Promise((resolve) => { prompted = resolve; });
     const outcome = this._login({
-      onUrl: (url, { lifetimeSeconds }) => prompted({ url, lifetimeSeconds }),
-      sleep: abortableSleep(controller.signal),
+      onUrl: url => prompted({ url }),
+      readCode: () => new Promise((resolve, reject) => {
+        const { signal } = controller;
+        const abort = () => { delete entry.submit; reject(abortError()); };
+        if (signal.aborted) return abort();
+        signal.addEventListener('abort', abort, { once: true });
+        entry.submit = code => {
+          delete entry.submit;
+          signal.removeEventListener('abort', abort);
+          resolve(code);
+        };
+      }),
       fetchImpl: abortableFetch(this._fetch, controller.signal),
     }).then(async (token) => {
       // Approved after a cancel: the page has moved on, so the grant is not kept.
@@ -362,7 +353,7 @@ export class WebAccountSync {
     ]);
     if (first.error) throw first.error;
     if (!first.prompt) throw new AccountSyncError('the sign-in ended before it started');
-    return { id, url: first.prompt.url, lifetimeSeconds: first.prompt.lifetimeSeconds };
+    return { id, url: first.prompt.url };
   }
 
   /**
@@ -419,6 +410,14 @@ export class WebAccountSync {
     await this._sync.sync('sign-out').catch(() => {});
     if (out.wasSignedIn) this._log(`[TeamClaude] Signed out of callback.net from the dashboard${out.revoked ? '' : ' (locally; the session could not be revoked)'}; account sync is off`);
     return out;
+  }
+
+  /** @param {string} id @param {string} code */
+  submit(id, code) {
+    const entry = this._entry(id);
+    if (entry?.state !== 'waiting' || !entry.submit) throw new AccountSyncError('no sign-in is waiting for this code');
+    if (typeof code !== 'string' || !code.trim()) throw new AccountSyncError('missing approval code');
+    entry.submit(code.trim());
   }
 
   /** @param {string} id */
