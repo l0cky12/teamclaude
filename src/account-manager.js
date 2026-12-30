@@ -3643,6 +3643,7 @@ export class AccountManager {
     if (manual?.fallback) return manual.account.index;
     const extra = this._preferredExtraUsage(excluded, model, null, provider);
     if (extra) return this._pickFallback(extra, model, provider, null, true)?.account.index ?? null;
+    if (this.distributionMode === 'remaining') return this._pickBestAvailable(excluded, model)?.index ?? null;
     const currentIndex = this._currentIndexForProvider(provider);
     const current = this.accounts[currentIndex];
     // Drain mode's walk, read without moving anything: the scope's resting

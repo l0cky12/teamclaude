@@ -113,3 +113,13 @@ test('a spent Claude pool keeps the Anthropic shape', async () => {
   assert.equal(error.type, 'rate_limit_error');
   assert.equal([...res.headers.keys()].some(k => k.startsWith('x-codex-')), false);
 });
+
+test('a plan without this model cannot shorten the compatible account reset', async () => {
+  const reset = Date.now() + 2 * HOUR;
+  const { error } = await refusal({ setup: am => {
+    am.markModelDenied(0, 'gpt-6-astra');
+    Object.assign(am.accounts[1].quota, { unified5h: 1, unified5hReset: reset });
+  } });
+  assert.equal(error.type, 'usage_limit_reached');
+  assert.equal(error.resets_at, Math.ceil(reset / 1000));
+});

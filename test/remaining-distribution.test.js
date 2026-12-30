@@ -36,6 +36,7 @@ for (const [provider, path] of [
     }
     const pool = provider === 'apikey' ? 'anthropic' : provider;
     assert.equal(am.getActiveAccount(null, null, null, 'new', pool)?.index, 1);
+    assert.equal(am.previewRouteIndex(null, pool), 1);
     am.recordSession('old', 0);
     assert.equal(am.getActiveAccount(null, null, null, 'old', pool)?.index, 0);
     assert.equal(am.pickAlternate(new Set([1]), null, null, pool)?.index, 2);

@@ -7770,6 +7770,8 @@ export function retryWait(accountManager, candidates, model = null) {
   let soonestResetAt = null;
   for (const acct of candidates) {
     if (acct.disabled || acct.cordoned || acct.status === 'error') continue;
+    // A plan that refused this model cannot recover when a quota window rolls.
+    if ((accountManager.modelDenial(acct, model)?.until ?? 0) > now) continue;
     let blockedFor = 0;
     for (const reset of blockingResets(accountManager, acct, model)) {
       const ms = new Date(reset).getTime() - now;

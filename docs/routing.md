@@ -99,7 +99,7 @@ and the `x-codex-primary-*` headers report one full window that ends at that
 reset, with the secondary window zeroed. Codex then ends the turn at once as a
 usage limit instead of sleeping on the `retry-after`, and T3 Code resumes the
 thread when the first account is back, not when the last one is. The full window
-describes the pool, not one account. With no reset known, the answer stays a
+describes the pool, not one account. A plan that refused this model is excluded from the reset calculation. With no reset known, the answer stays a
 `rate_limit_error` that Codex retries.
 
 ## Billing refusals
