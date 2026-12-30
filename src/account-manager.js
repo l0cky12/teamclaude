@@ -3155,7 +3155,7 @@ export class AccountManager {
    * @param {*} [model]
    * @param {*} [advisorModel] */
   affinityPinHolds(pinKey, accountIndex, model = null, advisorModel = null) {
-    if (this.distributionMode !== 'affinity' || !pinKey) return false;
+    if ((this.distributionMode !== 'affinity' && this.distributionMode !== 'remaining') || !pinKey) return false;
     if (!this.sessionTracker.pinnedAccounts(pinKey).includes(accountIndex)) return false;
     const account = this.accounts[accountIndex];
     if (!account) return false;
@@ -3174,7 +3174,7 @@ export class AccountManager {
    * @param {*} [model]
    * @param {*} [advisorModel] */
   affinityPinnedElsewhere(pinKey, accountIndex, model = null, advisorModel = null) {
-    if (this.distributionMode !== 'affinity' || !pinKey) return false;
+    if ((this.distributionMode !== 'affinity' && this.distributionMode !== 'remaining') || !pinKey) return false;
     return this.sessionTracker.pinnedAccounts(pinKey)
       .some(idx => idx !== accountIndex && this.affinityPinHolds(pinKey, idx, model, advisorModel));
   }
@@ -6291,7 +6291,9 @@ export class AccountManager {
     let bestPressure = Infinity;
     let bestReset = Infinity;
 
-    const candidates = this._bandedCandidates(exclude, model, advisorModel);
+    const candidates = this.distributionMode === 'remaining'
+      ? this._availableCandidates(exclude, model, advisorModel)
+      : this._bandedCandidates(exclude, model, advisorModel);
     // One clock for every candidate, as in _pickLeastLoaded.
     const now = Date.now();
     const pressures = this._rankedPressures(candidates, model, now);
@@ -7675,7 +7677,7 @@ export class AccountManager {
   /**
    * Mark an account as rate-limited for a given duration.
    */
-  markRateLimited(accountIndex, retryAfterSeconds) {
+  markRateLimited(accountIndex, retryAfterSeconds, now = Date.now()) {
     const account = this.accounts[accountIndex];
     if (!account) return;
     // Same guard as pauseAccount: a NaN hold would throttle the account with a
@@ -7685,7 +7687,7 @@ export class AccountManager {
     // into a hold that lapses on its own.
     if (account.status === 'error') return;
     account.status = 'throttled';
-    account.rateLimitedUntil = Date.now() + (retryAfterSeconds * 1000);
+    account.rateLimitedUntil = now + (retryAfterSeconds * 1000);
     // Marks when the hold was (re-)armed: a revalidation probe is allowed only
     // after throttleProbeFloorMs from here, so a probe that 429s again pushes
     // the next probe out by a full floor rather than hammering upstream.

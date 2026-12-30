@@ -5277,12 +5277,13 @@ const STREAM_PEEK_TIMED_OUT = Symbol('stream peek timed out');
  * @returns {string|null}
  */
 function streamFailureCode(data) {
-  const code = data.response?.error?.code ?? data.error?.code ?? data.code ?? data.error?.type;
+  const code = data.response?.error?.code ?? data.response?.error?.type ?? data.error?.code ?? data.code ?? data.error?.type;
   return typeof code === 'string' ? code : null;
 }
 
 /**
  * @typedef {object} PeekedStream
+ * @property {number|null} resetAt absolute reset of a streamed account limit
  * @property {string|null} failureCode the code that decided a hop, or null to release
  * @property {ReadableStream<Uint8Array>} body the bytes already read, then the rest of the same stream
  * @property {() => Promise<void>} cancel drop the stream without relaying it
@@ -5327,8 +5328,8 @@ export async function peekStreamFailure(stream, bounds = {}) {
   let held = 0;
   // Mutated by the scanner's callback below, so an object rather than a
   // reassigned binding: the checker cannot see a closure's assignments.
-  /** @type {{ decided: boolean, failureCode: string|null }} */
-  const verdict = { decided: false, failureCode: null };
+  /** @type {{ decided: boolean, failureCode: string|null, resetAt: number|null }} */
+  const verdict = { decided: false, failureCode: null, resetAt: null };
   const decoder = new TextDecoder();
   const scanner = createSseLineScanner((/** @type {string} */ line) => {
     if (verdict.decided || !line.startsWith('data: ')) return;
@@ -5338,6 +5339,7 @@ export async function peekStreamFailure(stream, bounds = {}) {
     const type = typeof data?.type === 'string' ? data.type : '';
     if (SSE_UNCOMMITTED_EVENTS.has(type)) return;
     const code = type === 'response.failed' || type === 'error' ? streamFailureCode(data) : null;
+    if (code === 'usage_limit_reached') verdict.resetAt = codexErrorReset(data.response?.error ?? data.error ?? data);
     verdict.decided = true;
     verdict.failureCode = code && STREAM_FAILURE_CODES.has(code) ? code : null;
   });
@@ -5371,6 +5373,7 @@ export async function peekStreamFailure(stream, bounds = {}) {
 
   return {
     failureCode: verdict.failureCode,
+    resetAt: verdict.resetAt,
     body: new ReadableStream({
       start(controller) {
         for (const chunk of chunks) controller.enqueue(chunk);
@@ -5577,6 +5580,19 @@ async function relayOnClientCredential(req, res, upstream, sx, route, ctx) {
   }
 }
 
+/** Codex returns epoch seconds or a relative delay, including inside SSE errors.
+ * @param {any} error */
+function codexErrorReset(error) {
+  const now = Date.now();
+  // Reject millisecond timestamps and impossible delays for a weekly plan.
+  const maxDelay = 8 * 86400;
+  const at = error?.resets_at;
+  const delay = error?.resets_in_seconds;
+  if (Number.isSafeInteger(at) && at * 1000 > now && at <= now / 1000 + maxDelay) return at * 1000;
+  if (Number.isSafeInteger(delay) && delay > 0 && delay <= maxDelay) return now + delay * 1000;
+  return null;
+}
+
 /**
  * Honor upstream cooldown clocks even when a session proxy strips the unified
  * quota headers. A headerless usage rejection has no clock, so wait one hour.
@@ -5584,8 +5600,7 @@ async function relayOnClientCredential(req, res, upstream, sx, route, ctx) {
  * @param {number} fallbackSeconds
  * @returns {number}
  */
-function accountLimitWait(headers, fallbackSeconds) {
-  const now = Date.now();
+function accountLimitWait(headers, fallbackSeconds, now = Date.now()) {
   const retry = headers.get('retry-after');
   const seconds = retry != null && /^\d+(?:\.\d+)?$/.test(retry.trim()) ? Number(retry) : NaN;
   const retryAt = Number.isFinite(seconds) ? now + seconds * 1000 : Date.parse(retry || '');
@@ -5805,7 +5820,7 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
       const resetAt = wait ? wait.resetAt ?? Date.now() + wait.seconds * 1000 : Date.now() + 5000;
       const reset = new Date(resetAt).toISOString();
       const signal = resetSignal(wait?.resetAt ?? null);
-      const codex = codexLimitSignal(ctx.provider, wait?.resetAt ?? null);
+      const codex = codexLimitSignal(ctx.provider, wait?.quota ? wait.resetAt : null);
       if (!res.headersSent) {
         res.writeHead(429, {
           'Content-Type': 'application/json',
@@ -5923,7 +5938,7 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
     accountManager.events?.add({ kind: 'rotation', type: 'exhausted', provider: ctx.provider ?? null, reason: 'all_exhausted', message: `All accounts exhausted: answered 429, retry after ${retryAfter}s` });
     const enabledCandidates = candidates.filter(a => !a.disabled);
     const signal = resetSignal(wait.resetAt);
-    const codex = codexLimitSignal(ctx.provider, wait.resetAt);
+    const codex = codexLimitSignal(ctx.provider, wait.quota ? wait.resetAt : null);
     res.writeHead(429, {
       'Content-Type': 'application/json',
       'retry-after': String(retryAfter),
@@ -6255,11 +6270,13 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
       // Session proxies can strip the quota headers. Read their error message
       // before deciding that a headerless 429 is a request/model refusal.
       let refusal = '';
+      let codexLimit = null;
       const raw = await readErrorBody(upstreamRes.body).catch(() => null);
       const text = raw ? raw.toString('utf8') : '';
       try {
         // `error` may be a bare string as well as the usual { message }.
         const error = JSON.parse(text)?.error;
+        if (ctx.provider === 'codex' && (error?.type === 'usage_limit_reached' || error?.code === 'usage_limit_reached')) codexLimit = error;
         refusal = String((typeof error === 'string' ? error : error?.message) || '');
       } catch { refusal = ''; }
       // A provider that states quota in no header (Grok) says its plan is
@@ -6271,7 +6288,7 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
       // headers; it must not quarantine the whole pool for an hour.
       const transientLimit = /\b(?:per[ -](?:second|minute)|[rt]pm|rps)\b/i.test(refusal);
       const usageLimited = /usage[ -]?limit|quota|credits? (?:exhausted|depleted)/i.test(refusal);
-      const accountLimited = !transientLimit && (planSpent || usageLimited || (headerless && (!refusal || /rate[ -]?limit/i.test(refusal))));
+      const accountLimited = !!codexLimit || !transientLimit && (planSpent || usageLimited || (headerless && (!refusal || /rate[ -]?limit/i.test(refusal))));
       const requestScoped = headerless && !accountLimited && !transientLimit;
 
       // Durable quota exhaustion vs. a transient rate limit. A "rejected" unified
@@ -6319,9 +6336,11 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
           // out, and the lapsed hold is what lets it be asked again if its
           // window is reset early.
           const windowEnds = codexSpentResetAt(rl);
-          const untilReset = windowEnds != null && windowEnds > Date.now()
-            ? Math.ceil((windowEnds - Date.now()) / 1000) : Infinity;
-          const hold = accountLimitWait(upstreamRes.headers, Math.min(accountLimited ? 3600 : 60, untilReset));
+          const bodyReset = codexErrorReset(codexLimit);
+          const now = Date.now();
+          const fallback = windowEnds != null && windowEnds > now ? Math.min(3600, (windowEnds - now) / 1000)
+            : bodyReset != null && bodyReset > now ? (bodyReset - now) / 1000 : accountLimited ? 3600 : 60;
+          const hold = accountLimitWait(upstreamRes.headers, fallback, now);
           // Name the spent window when the headers said which: "which one" is
           // the first thing an operator asks of a rejection, and a 5-hour
           // window reads very differently from a weekly one. A model-scoped
@@ -6340,7 +6359,7 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
           }
           const later = outlasts.length ? ` (${outlasts.join(', ')})` : '';
           console.log(`[TeamClaude] Quota rejection (429) on "${account.name}"${spent} — throttling ${hold}s${later} and switching account`);
-          accountManager.markRateLimited(account.index, hold);
+          accountManager.markRateLimited(account.index, hold, now);
         }
         ctx.tried.add(account.index);
         if (clientGone(res)) { ctx.abandoned = true; return; }
@@ -6420,7 +6439,8 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
       // conversation on the sibling and re-pin it there for good, so the
       // request waits in place instead (the inline absorb below, or the 429
       // with its retry-after back to the client when the wait is too long).
-      const affinityHeld = accountManager.affinityPinHolds(ctx.pinKey, account.index, ctx.model, ctx.advisorModel);
+      const affinityHeld = accountManager.distributionMode === 'affinity'
+        && accountManager.affinityPinHolds(ctx.pinKey, account.index, ctx.model, ctx.advisorModel);
       if (affinityHeld && !ctx.rateLimitHopped && ctx.pinnedIndex == null) {
         console.log(`[TeamClaude] Rate-limit 429 on "${account.name}" — conversation is pinned there (affinity); not failing over`);
       }
@@ -6759,32 +6779,35 @@ export async function forwardRequest(req, res, body, accountManager, upstream, r
     // The 5xx hop above never sees "the selected model is at capacity": the
     // Responses API answers it with a 200, opens the stream, and reports the
     // refusal as an event in the body before any output (see peekStreamFailure).
-    // Same hop, same budget, same reason — a second account refusing the same
-    // way is the provider talking, not the account — keyed on the first
-    // decisive event instead of the status. The sibling is picked first so a
-    // request with nowhere to hop to is never held for nothing. Never for a
-    // pinned request, as for the 429 hop above.
+    // Codex needs a pool-level reset even when the last eligible stream refuses.
     if (ctx.pinnedIndex == null && isStreaming && upstreamRes.status < 400 && upstreamBody && !res.headersSent
-        && !ctx.streamFailureHopped && retryCount < maxRetries) {
-      const alt = accountManager.pickAlternate(
+        && (ctx.provider === 'codex' || (!ctx.streamFailureHopped && retryCount < maxRetries))) {
+      const alt = ctx.streamFailureHopped || retryCount >= maxRetries ? null : accountManager.pickAlternate(
         new Set([...ctx.tried, ...(ctx.rolledOff || []), account.index]),
         ctx.model, ctx.advisorModel, ctx.provider,
       );
-      if (alt && !accountManager.isPaused(alt.index)) {
+      if (ctx.provider === 'codex' || (alt && !accountManager.isPaused(alt.index))) {
         const peeked = await peekStreamFailure(upstreamBody);
         upstreamBody = peeked.body;
-        if (peeked.failureCode && !accountManager.isPaused(alt.index)) {
+        if (clientGone(res)) { await peeked.cancel(); ctx.abandoned = true; return; }
+        if (ctx.provider === 'codex' && peeked.failureCode === 'usage_limit_reached') {
           await peeked.cancel();
-          // Only an explicit account limit can justify walking more siblings.
-          ctx.streamFailureHopped = peeked.failureCode !== 'usage_limit_reached';
+          const now = Date.now();
+          const reset = codexSpentResetAt(rateLimitHeaders) ?? peeked.resetAt;
+          const fallback = reset != null && reset > now ? (reset - now) / 1000 : 3600;
+          accountManager.markRateLimited(account.index, accountLimitWait(upstreamRes.headers, fallback, now), now);
+          ctx.tried.add(account.index);
+          return forwardRequest(req, res, body, accountManager, upstream, retryCount + 1, hooks, reqId, ctx, logDir, sx, route);
+        }
+        if (peeked.failureCode && alt && !accountManager.isPaused(alt.index)) {
+          await peeked.cancel();
+          ctx.streamFailureHopped = true;
           ctx.hopTo = alt.index;
           ctx.tried.add(account.index);
           console.log(`[TeamClaude] Stream failed inside a ${upstreamRes.status} on "${account.name}" (${peeked.failureCode}) — failing over to "${alt.name}"`);
           if (clientGone(res)) { ctx.abandoned = true; return; }
           return forwardRequest(req, res, body, accountManager, upstream, retryCount + 1, hooks, reqId, ctx, logDir, sx, route);
         }
-        // The hold was real time, and the client may have left during it.
-        if (clientGone(res)) { await peeked.cancel(); ctx.abandoned = true; return; }
       }
     }
 
@@ -7648,8 +7671,7 @@ export function rewriteModel(body, modelMap) {
 function blockingResets(accountManager, account, model) {
   const q = account.quota || {};
   /** @type {any[]} */
-  const resets = [account.rateLimitedUntil, account.entitlementDeniedUntil, account.routingFailedUntil,
-    account.credentialRejectedUntil, account.billingRejectedUntil];
+  const resets = [account.rateLimitedUntil];
 
   if (q.unified5h != null && q.unified5h >= accountManager.thresholdFor('unified5h')) {
     resets.push(q.unified5hReset);
@@ -7762,12 +7784,13 @@ export function computeRetryAfter(accountManager, candidates, model = null) {
  * @param {import('./account-manager.js').AccountManager} accountManager
  * @param {Record<string, any>[]} candidates
  * @param {string|null|undefined} [model]
- * @returns {{ seconds: number, resetAt: number | null }}
+ * @returns {{ seconds: number, resetAt: number | null, quota: boolean }}
  */
 export function retryWait(accountManager, candidates, model = null) {
   const now = Date.now();
   let soonest = Infinity;
   let soonestResetAt = null;
+  let quota = false;
   for (const acct of candidates) {
     if (acct.disabled || acct.cordoned || acct.status === 'error') continue;
     // A plan that refused this model cannot recover when a quota window rolls.
@@ -7779,15 +7802,20 @@ export function retryWait(accountManager, candidates, model = null) {
       // already lapsed: a hold that expired is not a hold.
       if (ms > 0 && ms > blockedFor) blockedFor = ms;
     }
+    const quotaWait = blockedFor;
+    for (const until of [acct.entitlementDeniedUntil, acct.routingFailedUntil, acct.credentialRejectedUntil, acct.billingRejectedUntil]) {
+      if (until > now) blockedFor = Math.max(blockedFor, until - now);
+    }
     // No live clock means blocked by something untimed, which is worth a retry
     // at the default interval rather than being silent in the minimum.
     const timed = blockedFor > 0;
     if (!timed) blockedFor = UNTIMED_RETRY_AFTER_SECONDS * 1000;
     if (blockedFor < soonest) {
       soonest = blockedFor;
+      quota = timed && quotaWait === blockedFor;
       soonestResetAt = timed ? now + blockedFor : null;
     }
   }
-  if (soonest === Infinity) return { seconds: UNTIMED_RETRY_AFTER_SECONDS, resetAt: null };
-  return { seconds: Math.max(1, Math.ceil(soonest / 1000)), resetAt: soonestResetAt };
+  if (soonest === Infinity) return { seconds: UNTIMED_RETRY_AFTER_SECONDS, resetAt: null, quota: false };
+  return { seconds: Math.max(1, Math.ceil(soonest / 1000)), resetAt: soonestResetAt, quota };
 }

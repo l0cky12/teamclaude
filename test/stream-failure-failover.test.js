@@ -619,3 +619,31 @@ for (const [what, provider, events, usable] of [
     }, () => assert.deepEqual(outcomes, [usable]));
   });
 }
+
+for (const stream of [false, true]) {
+  for (const shortFirst of [false, true]) {
+    test(`Codex pool uses the earliest body reset (stream=${stream}, short first=${shortFirst})`, async t => {
+      const now = Math.floor(Date.now() / 1000);
+      await withFleet(t, ['one', 'two'], (_acct, res, seen) => {
+        const short = (seen.length === 1) === shortFirst;
+        const error = { type: 'usage_limit_reached', code: 'usage_limit_reached',
+          ...(short ? { resets_at: now + 600 } : { resets_at: now * 1000, resets_in_seconds: 7200 }) };
+        if (stream) {
+          sseHead(res);
+          res.end(sse(CREATED, { type: 'response.failed', response: { error } }));
+        } else {
+          res.writeHead(429, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error }));
+        }
+      }, async ({ am, proxyPort, seen, ended }) => {
+        const { status, body } = await codexPost(proxyPort, ended);
+        assert.equal(status, 429);
+        assert.equal(new Set(seen).size, 2);
+        const { error } = JSON.parse(body);
+        assert.equal(error.type, 'usage_limit_reached');
+        assert.equal(error.resets_at, now + 600);
+        assert.ok(am.accounts[shortFirst ? 1 : 0].rateLimitedUntil >= (now + 7200) * 1000);
+      });
+    });
+  }
+}

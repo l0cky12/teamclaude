@@ -52,3 +52,15 @@ for (const [provider, path] of [
     assert.deepEqual(seen.map(value => value.replace(/^Bearer /, '')), ['b', 'c', 'a']);
   });
 }
+
+test('remaining compares the entire priority tier before expiry pressure', () => {
+  const am = new AccountManager(['a', 'b'].map(name => ({ name, type: 'apikey', apiKey: name })),
+    1, { distributeSessions: 'remaining', expiryRouting: { enabled: true } });
+  Object.assign(am.accounts[0].quota, { unified7d: 0.8, unified7dReset: Date.now() + 3600000 });
+  Object.assign(am.accounts[1].quota, { unified7d: 0.1, unified7dReset: Date.now() + 6 * 86400000 });
+  assert.equal(am.getActiveAccount(null, null, null, 'new')?.index, 1);
+  am.recordSession('new', 1);
+  assert.equal(am.affinityPinnedElsewhere('new', 0), true);
+  am.markRateLimited(1, 600);
+  assert.equal(am.affinityPinnedElsewhere('new', 0), false);
+});

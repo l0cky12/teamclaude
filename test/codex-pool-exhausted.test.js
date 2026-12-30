@@ -123,3 +123,11 @@ test('a plan without this model cannot shorten the compatible account reset', as
   assert.equal(error.type, 'usage_limit_reached');
   assert.equal(error.resets_at, Math.ceil(reset / 1000));
 });
+
+test('routing cooldowns do not report a spent Codex subscription', async () => {
+  const { res, error } = await refusal({ setup: am => {
+    for (const a of am.accounts) a.routingFailedUntil = Date.now() + 120000;
+  } });
+  assert.equal(error.type, 'rate_limit_error');
+  assert.equal(res.headers.has('x-codex-primary-used-percent'), false);
+});
