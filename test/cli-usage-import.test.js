@@ -180,7 +180,9 @@ test('with nothing recorded and nothing to import, where the import stopped is s
 
 test('a recorded history that does not say when it began still limits the import', async t => {
   const f = await fixture(t);
-  const day = new Date(f.since).toISOString().slice(0, 10);
+  // A bare day may have begun 14 hours before it did in UTC: the day after `since`
+  // keeps the older rows clear of that at any hour.
+  const day = new Date(f.since + DAY).toISOString().slice(0, 10);
   await writeFile(f.state, JSON.stringify({ usageHistory: { v: 1, days: { [day]: [['anthropic', 'max', 'claude-opus-5-5', 1, 1, 0, 0, 0]] }, hours: {} } }));
   assert.match(f.run('import', '--from', f.cache).stdout, /Recorded usage covers from[\s\S]*1 responses came after that/);
 });
