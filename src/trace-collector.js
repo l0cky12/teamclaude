@@ -56,7 +56,7 @@ async function endOfLine(file, from) {
  * The finished lines from a position on, about READ_BYTES of them. A line still
  * being written is left for later.
  * @param {Pick<SessionFile, 'file'|'size'|'mtime'>} f @param {number} start @param {number} now @param {number} [atOnce]
- * @returns {Promise<{ lines: Line[], end: number, after: string }>}
+ * @returns {Promise<{ lines: Line[], end: number, after: string, oversize?: boolean }>} `oversize`: one line, replaced by a note of its size
  */
 export async function readLines(f, start, now, atOnce = READ_BYTES) {
   const handle = await open(f.file, 'r');
@@ -88,7 +88,7 @@ export async function readLines(f, start, now, atOnce = READ_BYTES) {
         if (end === null) return { lines: [], end: start, after: '' };
         const tail = Buffer.alloc(markOf.bytes);
         await handle.read(tail, 0, tail.length, end - tail.length);
-        return { lines: [{ at: start, text: JSON.stringify({ type: OVERSIZE, bytes: end - start }) }], end, after: markOf(tail) };
+        return { lines: [{ at: start, text: JSON.stringify({ type: OVERSIZE, bytes: end - start }) }], end, after: markOf(tail), oversize: true };
       }
       want = Math.min(want * 4, MAX_LINE_BYTES, f.size - start);
     }
@@ -98,6 +98,18 @@ export async function readLines(f, start, now, atOnce = READ_BYTES) {
 /** @param {Buffer} bytes */
 function isJson(bytes) {
   try { JSON.parse(bytes.toString('utf8')); return true; } catch { return false; }
+}
+
+/** Whether some of the text in a part of a file passes a test. Read in pieces that overlap by more than a path's length.
+ * @param {string} file @param {number} start @param {number} end @param {(text: string) => boolean} test */
+async function spanHas(file, start, end, test) {
+  let tail = '';
+  for await (const part of createReadStream(file, { start, end: end - 1, highWaterMark: READ_BYTES, encoding: 'utf8' })) {
+    const text = tail + part;
+    if (test(text)) return true;
+    tail = text.slice(-4096);
+  }
+  return false;
 }
 
 /** Whether the file still holds what the hub was sent of it. @param {SessionFile} f @param {Position} known */
@@ -127,9 +139,11 @@ async function continues(f, known) {
 export function createCollector({ home, hub, redactor, t3Home = path.join(home, '.t3'), stopped = () => false, now = Date.now, ask = askHub, threads = readThreadFacts }) {
   /** @type {Map<string, Position>|null} */
   let positions = null;
+  /** Files whose stored part was compared with the file, by the time of its last change. @type {Map<string, number>} */
+  const compared = new Map();
   /** Files read to this size and found free of excluded folders. @type {Map<string, number>} */
   const checked = new Map();
-  /** @type {Map<string, string|undefined>} */
+  /** The conversation each one belongs to, or null for a chat of its own. @type {Map<string, string|null>} */
   const parents = new Map();
   /** Conversations T3 Code has under a title or repository that is excluded. @type {Set<string>} */
   let excludedThreads = new Set();
@@ -140,11 +154,15 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
   /** @param {string} route @param {unknown} body */
   const post = (route, body) => ask(hub, route, { method: 'POST', body: JSON.stringify(body) });
 
-  /** @returns {Promise<SessionFile[]>} */
+  /** Every session file. In `unready` are those that do not say yet whose helper they are, by their key, with their size.
+   * They wait, and their own helpers with them, as the chat they belong to may be excluded.
+   * @returns {Promise<{ files: SessionFile[], unready: Map<string, { app: string, size: number }> }>} */
   async function discover() {
+    /** @type {Map<string, { app: string, size: number }>} */
+    const unready = new Map();
     /** @type {Map<string, SessionFile>} */
     const found = new Map();
-    for (const [key, p] of positions ?? []) if (p.parent) parents.set(key, p.parent);
+    for (const [key, p] of positions ?? []) parents.set(key, p.parent);
     for (const adapter of ADAPTERS) {
       for (const root of adapter.roots(home)) {
         for (const file of walk(root)) {
@@ -155,22 +173,34 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
           const key = `${adapter.app}:${id.conversation}`;
           // Codex moves a file between its folders; for a moment both may hold it.
           if ((found.get(key)?.size ?? -1) >= s.size) continue;
-          if (!parents.has(key) && s.size) parents.set(key, id.parent ?? (positions?.has(key) ? undefined : await parentOf(adapter, file, s.size)));
-          found.set(key, { key, adapter, conversation: id.conversation, parent: parents.get(key), file, size: s.size, mtime: s.mtimeMs });
+          if (!parents.has(key)) {
+            const parent = id.parent ?? await parentOf(adapter, { file, size: s.size, mtime: s.mtimeMs });
+            if (parent === undefined) { unready.set(key, { app: adapter.app, size: s.size }); continue; }
+            parents.set(key, parent);
+          }
+          found.set(key, { key, adapter, conversation: id.conversation, parent: parents.get(key) ?? undefined, file, size: s.size, mtime: s.mtimeMs });
         }
       }
     }
-    return [...found.values()];
+    return { files: [...found.values()], unready };
   }
 
-  /** @param {Adapter} adapter @param {string} file @param {number} size */
-  async function parentOf(adapter, file, size) {
-    const beside = adapter.beside(file).parent;
-    if (beside || adapter.app !== 'codex') return beside;
+  /** Whose helper a file is: null for nobody's, undefined when it does not say yet.
+   * @param {Adapter} adapter @param {Pick<SessionFile, 'file'|'size'|'mtime'>} f @returns {Promise<string|null|undefined>} */
+  async function parentOf(adapter, f) {
+    const beside = adapter.beside(f.file);
+    if (!beside || adapter.app !== 'codex') return beside ? beside.parent ?? null : undefined;
     try {
-      const { lines } = await readLines({ file, size, mtime: 0 }, 0, 0, FIRST_READ_BYTES);
-      return lines[0] && readLine(adapter, lines[0], {}).facts?.parent;
+      const { lines: [first] } = await readLines(f, 0, now(), FIRST_READ_BYTES);
+      return first && (readLine(adapter, first, {}).facts?.parent ?? null);
     } catch { return undefined; }
+  }
+
+  /** @param {SessionFile} f */
+  function besideOf(f) {
+    const facts = f.adapter.beside(f.file);
+    if (!facts) throw Object.assign(new Error('A file beside it is missing'), { code: 'ENOENT' });
+    return facts;
   }
 
   /** @param {SessionFile[]} files @returns {SessionFile[][]} */
@@ -194,49 +224,67 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
     return [...groups.values()].sort((a, b) => Math.max(...b.map(f => f.mtime)) - Math.max(...a.map(f => f.mtime)));
   }
 
-  /** @param {SessionFile} f @param {Line} line */
+  /** Whether a line that names an excluded folder used it. @param {SessionFile} f @param {Line} line */
   function lineTouches(f, line) {
-    // Almost no line names an excluded folder, so only those that do are parsed.
-    if (!redactor.touches(line.text)) return false;
     let record;
     try { record = JSON.parse(line.text); } catch { return true; }
     return redactor.touches(f.adapter.touched(record ?? {}));
   }
 
-  /** @param {SessionFile} f */
-  async function fileTouches(f) {
-    if (excludedThreads.has(f.conversation) || redactor.touches([f.file, Object.values(f.adapter.beside(f.file))])) return true;
-    for (let at = checked.get(f.key) ?? 0; at < f.size;) {
-      const { lines, end } = await readLines(f, at, now());
-      if (lines.some(l => lineTouches(f, l))) return true;
-      if (end === at) break;
-      checked.set(f.key, at = end);
+  /**
+   * Whether lines used an excluded folder (`touches`), or only have its name in them (`names`).
+   * A line too long to parse counts as using it when it has the name.
+   * @param {SessionFile} f @param {number} start @param {Awaited<ReturnType<typeof readLines>>} read
+   */
+  async function lookAt(f, start, read) {
+    if (read.oversize) {
+      const touches = await spanHas(f.file, start, read.end, text => redactor.touches(text));
+      return { touches, names: touches };
     }
-    return false;
+    // Almost no line names an excluded folder, so only those that do are parsed.
+    const named = read.lines.filter(l => redactor.touches(l.text));
+    return { touches: named.some(l => lineTouches(f, l)), names: named.length > 0 };
   }
 
-  /** @param {SessionFile} f @returns {Promise<'sent'|'excluded'>} */
-  async function send(f) {
+  /** The same for what was not read yet of a whole file. @param {SessionFile} f */
+  async function lookThrough(f) {
+    if (excludedThreads.has(f.conversation) || redactor.touches([f.file, Object.values(besideOf(f))])) return { touches: true, names: true };
+    let names = false;
+    for (let at = checked.get(f.key) ?? 0; at < f.size;) {
+      const read = await readLines(f, at, now());
+      if (read.end === at) break;
+      const found = await lookAt(f, at, read);
+      if (found.touches) return found;
+      names ||= found.names;
+      checked.set(f.key, at = read.end);
+    }
+    return { touches: false, names };
+  }
+
+  /** @param {SessionFile} f @param {boolean} again  whether to replace what the hub has @returns {Promise<'sent'|'excluded'>} */
+  async function send(f, again) {
     const known = /** @type {Map<string, Position>} */ (positions);
     let at = known.get(f.key);
-    let reset = !!at && !await continues(f, at);
+    let reset = again || (!!at && !await continues(f, at));
     for (let tries = 0; ;) {
       const start = reset ? 0 : at?.position ?? 0;
       if (start >= f.size && !reset) return 'sent';
       const read = await readLines(f, start, now());
       if (read.end === start) return 'sent';
-      if (read.lines.some(l => lineTouches(f, l))) return 'excluded';
+      if ((await lookAt(f, start, read)).touches) return 'excluded';
+      let withheld = 0;
       const lines = read.lines.map(l => {
         const c = redactor.cleanLine(l.text);
         totals.secrets += c.secrets;
-        totals.withheld += c.withheld;
+        withheld += c.withheld;
         return { at: l.at, text: c.text };
       });
-      const facts = redactor.clean({ ...f.adapter.beside(f.file), parent: f.parent }).value;
-      const head = { app: f.adapter.app, conversation: f.conversation, start, end: read.end, before: reset ? '' : at?.mark ?? '', after: read.after, rules: redactor.rules, reset, facts };
+      const facts = redactor.clean({ ...besideOf(f), parent: f.parent }).value;
+      const head = { app: f.adapter.app, conversation: f.conversation, start, end: read.end, before: reset ? '' : at?.mark ?? '', after: read.after, rules: redactor.rules, withheld, reset, facts };
       try {
         const next = /** @type {Position} */ (await ask(hub, '/v1/append', { method: 'POST', body: encodeAppend(head, lines) }));
         known.set(f.key, next);
+        totals.withheld += withheld;
         if (next.state !== 'active') return 'sent';
         at = next;
         reset = false;
@@ -256,7 +304,7 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
     await post('/v1/mark', { state, rules: redactor.rules, list: family.map(f => ({ app: f.adapter.app, conversation: f.conversation, parent: f.parent })) });
     for (const f of family) {
       const old = positions?.get(f.key);
-      const kept = state === 'active' && old?.state === 'active' ? old : { app: f.adapter.app, conversation: f.conversation, parent: f.parent ?? null, position: 0, mark: '' };
+      const kept = state === 'active' && old?.state === 'active' ? old : { app: f.adapter.app, conversation: f.conversation, parent: f.parent ?? null, position: 0, mark: '', withheld: 0 };
       positions?.set(f.key, { ...kept, state, rules: redactor.rules });
     }
   }
@@ -268,25 +316,38 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
     const above = family.flatMap(f => known.get(`${f.adapter.app}:${f.parent}`) ?? []);
     const held = family.map(f => known.get(f.key));
     if ([...held, ...above].some(p => p?.state === 'deleted')) return 'gone';
-    const old = held.some(p => p && p.rules !== redactor.rules);
+    const old = held.some(p => p && p.state !== 'expired' && p.rules !== redactor.rules);
     if ([...held, ...above].some(p => p?.state === 'excluded' && p.rules === redactor.rules)) {
       if (held.some(p => p?.state !== 'excluded' || p.rules !== redactor.rules)) await mark(family, 'excluded');
       return 'excluded';
     }
-    const due = family.filter((f, i) => {
+    /** @type {SessionFile[]} */
+    const due = [];
+    for (const [i, f] of family.entries()) {
       const p = held[i];
-      return p?.state !== 'expired' && (!p || p.position !== f.size || old || excludedThreads.has(f.conversation));
-    });
+      if (p?.state === 'expired') continue;
+      if (p?.state === 'active' && !old && !excludedThreads.has(f.conversation) && p.position === f.size) {
+        if (compared.get(f.key) === f.mtime) continue;
+        if (await continues(f, p)) { compared.set(f.key, f.mtime); continue; }
+      }
+      due.push(f);
+    }
     if (!due.length) return 'sent';
+    /** What the hub has of these was cleaned by the earlier rules. @type {Set<SessionFile>} */
+    const again = new Set();
     for (const f of due) {
       const p = known.get(f.key);
       if (p?.state === 'active' && !old && await continues(f, p)) checked.set(f.key, Math.max(checked.get(f.key) ?? 0, p.position));
       else checked.delete(f.key);
-      if (await fileTouches(f)) { await mark(family, 'excluded'); return 'excluded'; }
+      const found = await lookThrough(f);
+      if (found.touches) { await mark(family, 'excluded'); return 'excluded'; }
+      if (p?.state === 'active' && p.position > 0 && p.rules !== redactor.rules && (found.names || p.withheld > 0)) again.add(f);
     }
-    if (old) await mark(family.filter(f => known.has(f.key) && known.get(f.key)?.state !== 'expired'), 'active');
+    const same = family.filter(f => { const p = known.get(f.key); return p && p.state !== 'expired' && p.rules !== redactor.rules && !again.has(f); });
+    if (same.length) await mark(same, 'active');
     for (const f of due) {
-      if (await send(f) === 'excluded') { await mark(family, 'excluded'); return 'excluded'; }
+      if (await send(f, again.has(f)) === 'excluded') { await mark(family, 'excluded'); return 'excluded'; }
+      compared.set(f.key, f.mtime);
     }
     return 'sent';
   }
@@ -310,24 +371,31 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
       const apps = {};
       /** @type {Record<string, number>} */
       const errors = {};
-      const files = await discover();
+      const { files, unready } = await discover();
+      const reportOf = (/** @type {string} */ app) => apps[app] ??= { files: 0, bytes: 0, excluded: 0, waiting: 0, sent: 0 };
+      for (const { app, size } of unready.values()) {
+        const a = reportOf(app);
+        a.files++;
+        a.bytes += size;
+        a.waiting += size;
+      }
       let complete = true;
       for (const family of families(files)) {
         if (await stopped()) { complete = false; break; }
         let result = 'failed';
         const before = family.reduce((n, f) => n + (known.get(f.key)?.position ?? 0), 0);
-        try { result = await collect(family); } catch (err) {
+        try { result = family.some(f => unready.has(`${f.adapter.app}:${f.parent}`)) ? 'waiting' : await collect(family); } catch (err) {
           const code = /** @type {NodeJS.ErrnoException} */ (err).code;
           const local = !(err instanceof HubError) && ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'EIO'].includes(code ?? '');
           if (!local) { positions = null; throw err; }
           errors[String(code)] = (errors[String(code)] ?? 0) + 1;
         }
         for (const f of family) {
-          const a = apps[f.adapter.app] ??= { files: 0, bytes: 0, excluded: 0, waiting: 0, sent: 0 };
+          const a = reportOf(f.adapter.app);
           a.files++;
           a.bytes += f.size;
           if (result === 'excluded') a.excluded++;
-          else if (result === 'sent') a.waiting += Math.max(0, f.size - (known.get(f.key)?.state === 'active' ? known.get(f.key)?.position ?? 0 : f.size));
+          else if (result === 'sent' || result === 'waiting') a.waiting += Math.max(0, (known.get(f.key)?.state ?? 'active') === 'active' ? f.size - (known.get(f.key)?.position ?? 0) : 0);
         }
         const a = apps[family[0].adapter.app];
         a.sent += Math.max(0, family.reduce((n, f) => n + (known.get(f.key)?.position ?? 0), 0) - before);

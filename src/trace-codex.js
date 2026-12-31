@@ -148,6 +148,14 @@ export const codex = {
       case 'event_msg/turn_aborted':
         return { steps: [...(state.legacy || !turn ? [] : [/** @type {StepPatch} */ ({ id: turn, kind: 'user', end: time, status: 'interrupted' })]),
           { id: `i:${p.turn_id ?? at}`, kind: 'event', name: 'interrupted', parent: turn, start: time, status: 'interrupted' }] };
+      case 'event_msg/raw_response_completed': {
+        // A request beside the chat, such as the automatic review of a command. It is in no other record.
+        const review = p.guardian;
+        if (!review) return {};
+        const read = readUsage({ response_id: p.response_id, turn_id: review.parent_turn_id, model: review.model, usage: p.token_usage }, time);
+        for (const s of read.steps ?? []) { s.name = 'review'; if (review.incomplete_error) { s.status = 'error'; s.error = 'other'; } }
+        return read;
+      }
       case 'event_msg/thread_settings_applied': return {};
       case 'response_item/function_call':
         return { steps: [{ id: `t:${p.call_id}`, kind: 'tool', name: p.name, parent: state.turn, start: time, texts: textsOf([['input', p.arguments]]) }] };

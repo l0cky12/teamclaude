@@ -34,13 +34,13 @@ export const READER_VERSION = 1;
 /** What an adapter remembers between lines. Stored as JSON next to the position in the file.
  * @typedef {Record<string, any>} ReadState */
 /** @typedef {{ conversation: string, parent?: string }} Identity */
-/**
+/** `beside` reads what the app keeps in other files. Null means one that belongs there is missing or half written.
  * @typedef {{
  *   app: App,
  *   provider: string,
  *   roots: (home: string) => string[],
  *   identify: (relative: string) => Identity|null,
- *   beside: (file: string) => Facts,
+ *   beside: (file: string) => Facts|null,
  *   touched: (record: any) => unknown[],
  *   read: (record: any, at: number, state: ReadState) => Reading,
  * }} Adapter
@@ -48,7 +48,7 @@ export const READER_VERSION = 1;
 
 /** The head of an append: which file, and which of its bytes the lines came from.
  * @typedef {{ app: App, conversation: string, start: number, end: number, before: string, after: string,
- *   rules: string, reset?: boolean, facts?: Facts }} AppendHead */
+ *   rules: string, withheld: number, reset?: boolean, facts?: Facts }} AppendHead `withheld` counts the texts an excluded folder kept out. */
 /** One line of a session file and the byte it starts at there.
  * @typedef {{ at: number, text: string }} Line */
 

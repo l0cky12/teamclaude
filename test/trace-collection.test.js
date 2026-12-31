@@ -167,6 +167,19 @@ world('a file that was replaced is read again from its start', async t => {
   assert.deepEqual(await texts(t), ['new and longer than what was there before', 'new two', 'new three']);
 });
 
+world('a file replaced by one of the same size is read again', async t => {
+  const file = claudeFile(t, 's.jsonl', said(1, 'old'));
+  const c = t.collector();
+  await c.pass();
+  writeFileSync(file, said(1, 'new'));
+  utimesSync(file, new Date(NOW + 5000), new Date(NOW + 5000));
+  await c.pass();
+  assert.deepEqual(await texts(t), ['new']);
+  writeFileSync(file, said(1, 'two'));
+  await t.collector().pass();
+  assert.deepEqual(await texts(t), ['two']);
+});
+
 world('a Codex file moved to the archive is the same conversation', async t => {
   const name = 'rollout-2030-01-01T00-00-00-0b0f7a30-6a55-4a8e-9a4a-2f5f7f0f2f11.jsonl';
   const line = (/** @type {object} */ r) => `${JSON.stringify({ timestamp: at(1), ...r })}\n`;
@@ -231,6 +244,93 @@ world('a new excluded folder takes earlier conversations off, and an allowed one
   assert.deepEqual(await texts(t), ['about a']);
 });
 
+world('after a new excluded folder, what a kept conversation said about it is withheld on the hub too', async t => {
+  const file = claudeFile(t, 's.jsonl', said(1, 'keep this') + said(2, 'folders: alpha, beta'));
+  await t.collector().pass();
+  await t.collector({ exclude: ['alpha'] }).pass();
+  assert.deepEqual(await texts(t), ['keep this', '[WITHHELD: excluded folder]']);
+  assert.deepEqual(await t.read('/v1/search?q=alpha'), []);
+  await t.collector({ exclude: ['gamma'] }).pass();
+  assert.deepEqual(await texts(t), ['keep this', 'folders: alpha, beta']);
+  appendFileSync(file, said(3, 'more'));
+  await t.collector({ exclude: ['gamma'] }).pass();
+  assert.equal((await t.read('/v1/status')).apps[0].lines, 3);
+});
+
+world('a line too long to take is left out with a note, and an excluded folder in it still counts', async t => {
+  const long = (/** @type {string} */ end) => said(2, 'x'.repeat(65 * 1024 * 1024) + end);
+  claudeFile(t, 'plain.jsonl', said(1, 'before') + long('') + said(3, 'after'));
+  claudeFile(t, 'named.jsonl', said(1, 'private') + long(' ~/client-work '));
+  const report = await t.collector({ exclude: ['client-work'] }).pass();
+  assert.equal(report.apps.claude.excluded, 1);
+  assert.deepEqual(await texts(t), ['before', 'after']);
+  assert.deepEqual((await t.read('/v1/status')).unknown.map((/** @type {any} */ u) => u.type), ['too long']);
+});
+
+world('a helper that does not say yet whose it is waits, and follows an excluded chat', async t => {
+  const id = (/** @type {number} */ n) => `0b0f7a30-6a55-4a8e-9a4a-2f5f7f0f2f1${n}`;
+  const dir = path.join(t.home, '.codex/sessions');
+  mkdirSync(dir, { recursive: true });
+  const meta = (/** @type {object} */ payload) => `${JSON.stringify({ type: 'session_meta', timestamp: at(1), payload })}\n`;
+  const message = `${JSON.stringify({ type: 'event_msg', timestamp: at(2), payload: { type: 'user_message', message: 'private' } })}\n`;
+  writeFileSync(path.join(dir, `rollout-1-${id(1)}.jsonl`), meta({ id: id(1), cwd: '/client-work' }));
+  const helper = path.join(dir, `rollout-2-${id(2)}.jsonl`);
+  const first = meta({ id: id(2), cwd: '/work', parent_thread_id: id(1) });
+  writeFileSync(helper, first.slice(0, 40));
+  const grok = path.join(t.home, '.grok/sessions/work/g1');
+  mkdirSync(grok, { recursive: true });
+  writeFileSync(path.join(grok, 'updates.jsonl'), `${JSON.stringify({ private: 1 })}\n`);
+  const below = first.replaceAll(id(2), id(3)).replaceAll(id(1), id(2)) + message;
+  writeFileSync(path.join(dir, `rollout-3-${id(3)}.jsonl`), below);
+  let sent = '';
+  const c = t.collector({ exclude: ['client-work'], ask: (hub, route, options) => { if (route === '/v1/append') sent += options?.body; return askHub(hub, route, options); } });
+  const report = await c.pass();
+  assert.equal(report.apps.codex.waiting, 40 + below.length);
+  assert.ok(report.apps.grok.waiting > 0);
+  writeFileSync(helper, first + message);
+  writeFileSync(path.join(grok, 'summary.json'), JSON.stringify({ info: { cwd: '/client-work' } }));
+  const { apps } = await c.pass();
+  assert.deepEqual([apps.codex.excluded, apps.grok.excluded, sent], [3, 1, '']);
+  assert.deepEqual(await t.read('/v1/conversations'), []);
+});
+
+world('excluding a chat takes off the helpers whose files are gone', async t => {
+  const file = claudeFile(t, 's.jsonl', said(1, 'findable chat'));
+  const helper = claudeFile(t, 's/subagents/agent-h.jsonl', said(2, 'findable helper'));
+  await t.collector({ exclude: ['client-work'] }).pass();
+  rmSync(helper);
+  appendFileSync(file, used(3, 'Bash', { command: 'cd ~/client-work' }));
+  await t.collector({ exclude: ['client-work'] }).pass();
+  assert.deepEqual(await t.read('/v1/search?q=findable'), []);
+  assert.ok(!onDisk(t).includes('findable'));
+});
+
+world('a helper that appears after its chat was deleted is not collected, by a collector that did not hear of it either', async t => {
+  const chat = claudeFile(t, 's.jsonl', said(1, 'findable chat'));
+  const helper = claudeFile(t, 's/subagents/agent-h.jsonl', said(2, 'findable helper'));
+  const c = t.collector();
+  await c.pass();
+  const [{ id }] = await t.read('/v1/conversations');
+  await t.read(`/v1/conversation?id=${id}`, { method: 'DELETE' });
+  claudeFile(t, 's/subagents/agent-late.jsonl', said(3, 'findable late'));
+  await c.pass();
+  rmSync(chat);
+  rmSync(helper);
+  claudeFile(t, 's/subagents/agent-later.jsonl', said(4, 'findable later'));
+  await t.collector().pass();
+  assert.deepEqual(await t.read('/v1/search?q=findable'), []);
+});
+
+world('a helper whose chat was never here is listed, and deleting it holds for the ones after it', async t => {
+  claudeFile(t, 's/subagents/agent-a.jsonl', said(1, 'findable a'));
+  await t.collector().pass();
+  const [{ id }] = await t.read('/v1/conversations');
+  assert.deepEqual(await t.read(`/v1/conversation?id=${id}`, { method: 'DELETE' }), { deleted: 1 });
+  claudeFile(t, 's/subagents/agent-b.jsonl', said(2, 'findable b'));
+  await t.collector().pass();
+  assert.deepEqual(await t.read('/v1/conversations'), []);
+});
+
 world('a deleted conversation is gone from the disk and is not collected again', async t => {
   const file = claudeFile(t, 's.jsonl', said(1, 'forgetme please'));
   claudeFile(t, 's/subagents/agent-h.jsonl', said(2, 'forgetme helper'));
@@ -248,14 +348,18 @@ world('a deleted conversation is gone from the disk and is not collected again',
   assert.deepEqual(await t.read('/v1/search?q=forgetme'), []);
 });
 
-world('conversations past their time are removed and not collected again', async t => {
+world('conversations past their time are removed with what T3 Code said of them, and not collected again', async t => {
   claudeFile(t, 's.jsonl', said(1, 'long ago'));
-  await t.collector().pass();
+  const threads = async () => ({ state: 'ok', threads: [{ conversation: 's', title: 'findable title' }, { conversation: 'never-collected', title: 'findable other' }] });
+  await t.collector({ threads }).pass();
+  assert.equal((await t.read('/v1/conversations'))[0].title, 'findable title');
+  assert.ok(!onDisk(t).includes('findable other'));
   t.setNow(NOW + 364 * 86_400_000);
   assert.equal(t.store.expire(365), 0);
   t.setNow(NOW + 366 * 86_400_000);
   assert.equal(t.store.expire(365), 1);
-  await t.collector().pass();
+  await t.collector({ threads }).pass();
+  assert.ok(!onDisk(t).includes('findable'));
   assert.deepEqual(await t.read('/v1/conversations'), []);
 });
 
@@ -280,7 +384,7 @@ world('a computer\'s key adds its own conversations and reads none', async t => 
 world('the hub refuses what it cannot read, and takes nothing when its disk is nearly full', async t => {
   const post = (/** @type {string} */ route, /** @type {string} */ body) => askHub({ url: t.url, key: 'first' }, route, { method: 'POST', body });
   const bad = (/** @type {unknown} */ e) => e instanceof HubError && e.status === 400;
-  for (const body of ['', 'x\n', '{}\n', '{"app":"claude","conversation":"c","start":5,"end":2,"before":"","after":"","rules":""}\n', '{"app":"other","conversation":"c","start":0,"end":2,"before":"","after":"","rules":""}\n0 {}\n']) await assert.rejects(post('/v1/append', body), bad, body);
+  for (const body of ['', 'x\n', '{}\n', '{"app":"claude","conversation":"c","start":5,"end":2,"before":"","after":"","rules":"","withheld":0}\n', '{"app":"other","conversation":"c","start":0,"end":2,"before":"","after":"","rules":"","withheld":0}\n0 {}\n']) await assert.rejects(post('/v1/append', body), bad, body);
   await assert.rejects(post('/v1/mark', '{}'), bad);
   await assert.rejects(post('/v1/threads', '{}'), bad);
   claudeFile(t, 's.jsonl', said(1, 'later'));

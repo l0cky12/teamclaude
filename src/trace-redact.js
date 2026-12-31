@@ -16,7 +16,11 @@ import { createHash } from 'node:crypto';
 export const REDACTED = '[REDACTED]';
 export const WITHHELD = '[WITHHELD: excluded folder]';
 
+const PASSWORD_NAME = '(?:passw(?:or)?d|passphrase|pwd|secret)';
 const NAME = '(?:passw(?:or)?d|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|auth(?:orization)?|cookie)';
+
+// The rest of a quoted text, spaces and escaped quotes included, or of the line when the quote is never closed.
+const QUOTED = '(\\\\{0,3}["\'])(?!\\$|%[sdv]|\\{\\{)(?:(?!\\2)(?:\\\\.|[^\\r\\n])){4,2000}?(\\2|(?=[\\r\\n]|$))';
 
 // Every pattern is bounded or anchored on a literal: these run over lines of many megabytes.
 /** @type {[RegExp, string][]} */
@@ -30,17 +34,24 @@ const PATTERNS = [
   [/\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g, REDACTED],
   [/\btc[rwm]?-[A-Za-z0-9_-]{24,}/g, REDACTED],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/g, REDACTED],
+  [/\b((?:proxy-)?authorization\\{0,3}["']?\s{0,4}:\s{0,4}\\{0,3}["']?)(?![$`]|string\b|undefined\b|null\b)(?:digest\s[^\r\n]{4,2000}|[^\r\n"'\\]{4,})/gi, `$1${REDACTED}`],
+  [/\b(x-[a-z-]{0,40}(?:key|token|secret|auth)\\{0,3}["']?\s{0,4}:\s{0,4}\\{0,3}["']?)(?![$`])[^\r\n"'\\]{6,}/gi, `$1${REDACTED}`],
   [/\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{12,}/gi, `$1$2${REDACTED}`],
   [/\b((?:set-)?cookie["']?\s*:\s*["']?)[^\r\n"']{8,}/gi, `$1${REDACTED}`],
   [/(:\/\/[^\s/:@"']{0,100}:)[^\s/@"']{1,200}@/g, `$1${REDACTED}@`],
   [/([?&](?:key|code|sig|signature|auth|pass|token|[a-z_]{1,30}(?:token|key|secret))=)[^\s&"'#<>\\]{6,}/gi, `$1${REDACTED}`],
+  [/(\s(?:-u|--user)[\s=]\s{0,4}["']?[^\s:"']{1,100}:)[^\s"']{4,200}/g, `$1${REDACTED}`],
+  [new RegExp(`(--?(?:[a-z]{1,20}-)?${NAME}(?:\\s{1,4}|=))${QUOTED}`, 'gi'), `$1$2${REDACTED}$3`],
+  [new RegExp(`(${PASSWORD_NAME}[A-Za-z0-9_]{0,30}["'\\\\]{0,3}\\s{0,4}[:=]\\s{0,4})${QUOTED}`, 'gi'), `$1$2${REDACTED}$3`],
+  // "password: several words" on a line of its own, as in YAML.
+  [new RegExp(`^([ \\t-]{0,40}[\\w.-]{0,40}${PASSWORD_NAME}[\\w-]{0,30}:[ \\t]{1,4})(?!["'$\\[{])[^\\r\\n]{4,}`, 'gim'), `$1${REDACTED}`],
   [new RegExp(`(--?(?:[a-z]{1,20}-)?${NAME}(?:\\s+|=)["']?)(?![-$<{])[^\\s"']{4,}`, 'gi'), `$1${REDACTED}`],
 ];
 
 // NAME=value and "name": "value", which also match ordinary code. A password is
 // taken at its word; for the other names the value has to look generated.
 const ASSIGNED = new RegExp(`(${NAME}[A-Za-z0-9_]{0,30}["'\\\\]{0,3}\\s{0,4}[:=]\\s{0,4}["'\\\\]{0,3})([^\\s"'\\\\,;{}()<>]{6,})`, 'gi');
-const PASSWORD = /^(?:passw|passphrase|pwd|secret)/i;
+const PASSWORD = new RegExp(`^${PASSWORD_NAME}`, 'i');
 const NOT_A_VALUE = /^(?:\$|%|process\.|env\.|os\.|\[REDACTED|string\b|undefined|null|true|false|function|await\b|new\b|this\.|config\.)/;
 const SECRET_FIELD = new RegExp(`${NAME}$`, 'i');
 
@@ -77,7 +88,8 @@ export function createRedactor({ exclude = [], secrets = [] } = {}) {
   const parts = [...new Set(exclude.map(p => p.trim().toLowerCase()).filter(Boolean))].sort();
   const short = parts.find(p => p.length < 3);
   if (short) throw new Error(`traces.exclude: "${short}" is too short and would match almost everything`);
-  const names = parts.length ? new RegExp(parts.map(escaped).join('|'), 'i') : null;
+  // A path with a backslash is looked for in the way JSON writes it too: lines are searched before they are parsed.
+  const names = parts.length ? new RegExp(parts.flatMap(p => [p, JSON.stringify(p).slice(1, -1)]).map(escaped).join('|'), 'i') : null;
   const known = secrets.length ? new RegExp([...new Set(secrets)].sort((a, b) => b.length - a.length).map(escaped).join('|'), 'g') : null;
 
   /** @param {any} value @param {{ secrets: number, withheld: number }} count @param {boolean} secretField @returns {any} */

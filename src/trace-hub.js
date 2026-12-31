@@ -50,11 +50,11 @@ async function bodyOf(req) {
 function checkHead(h) {
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
   const word = (/** @type {unknown} */ s) => typeof s === 'string' && s.length <= 200;
-  if (!h || !word(h.app) || !word(h.conversation) || !h.conversation || !whole(h.start) || !whole(h.end) || h.end <= h.start || !word(h.before) || !word(h.after) || !word(h.rules)) throw new BadRequest('The head is not valid');
+  if (!h || !word(h.app) || !word(h.conversation) || !h.conversation || !whole(h.start) || !whole(h.end) || h.end <= h.start || !word(h.before) || !word(h.after) || !word(h.rules) || !whole(h.withheld)) throw new BadRequest('The head is not valid');
   if (h.reset && h.start !== 0) throw new BadRequest('A reset starts at 0');
   const f = h.facts ?? {};
   for (const k of ['title', 'cwd', 'parent', 'parentStep']) if (f[k] !== undefined && typeof f[k] !== 'string') throw new BadRequest(`facts.${k} is not text`);
-  return { app: h.app, conversation: h.conversation, start: h.start, end: h.end, before: h.before, after: h.after, rules: h.rules, reset: !!h.reset,
+  return { app: h.app, conversation: h.conversation, start: h.start, end: h.end, before: h.before, after: h.after, rules: h.rules, withheld: h.withheld, reset: !!h.reset,
     facts: { title: f.title, cwd: f.cwd, parent: f.parent, parentStep: f.parentStep } };
 }
 

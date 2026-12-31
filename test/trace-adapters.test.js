@@ -53,6 +53,14 @@ test('Codex: a helper skips the copy of its parent it starts with', () => {
   assert.deepEqual(read.map(r => r.steps?.length ?? 0), [0, 0, 1]);
 });
 
+test('Codex: the automatic review of a command is a model call of its turn', () => {
+  const [, review, failed] = readAll('codex', [{ type: 'session_meta', payload: { id: 'c1', history_mode: 'paginated' } }, ...[null, 'cut off'].map((incomplete_error, i) => (
+    { type: 'event_msg', timestamp: time, payload: { type: 'raw_response_completed', response_id: `r${i}`, guardian: { model: 'reviewer', parent_turn_id: 'T', incomplete_error }, token_usage: { input_tokens: 100, cached_input_tokens: 60, output_tokens: 8 } } }))]);
+  const step = review.steps?.[0];
+  assert.deepEqual([step?.kind, step?.name, step?.model, step?.parent, step?.status, step?.usage?.input], ['model', 'review', 'reviewer', 'u:T', 'ok', 40]);
+  assert.equal(failed.steps?.[0].status, 'error');
+});
+
 test('Grok: messages, a tool call and the tokens of a turn', () => {
   const update = (/** @type {object} */ u) => ({ method: 'session/update', timestamp: time, params: { update: u } });
   const [ask, call, done, end] = readAll('grok', [

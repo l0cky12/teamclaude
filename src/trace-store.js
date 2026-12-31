@@ -25,7 +25,7 @@ import { READER_VERSION, packLines, unpackLines } from './trace-format.js';
 /** @typedef {{ exec: (sql: string) => void, prepare: (sql: string) => Statement, close: () => void }} Database */
 /** `excluded` and `deleted` hold no content, only the id, so the file is not collected again.
  * @typedef {'active'|'excluded'|'deleted'|'expired'} SourceState */
-/** @typedef {{ app: string, conversation: string, parent: string|null, position: number, mark: string, state: SourceState, rules: string }} Position */
+/** @typedef {{ app: string, conversation: string, parent: string|null, position: number, mark: string, state: SourceState, rules: string, withheld: number }} Position */
 
 /** Zstandard, which the types for Node 20 do not know. */
 const zstd = /** @type {{ zstdCompressSync?: (b: Buffer) => Buffer, zstdDecompressSync?: (b: Buffer) => Buffer }} */ (/** @type {unknown} */ (zlib));
@@ -40,7 +40,7 @@ create table if not exists meta(key text primary key, value text) without rowid;
 create table if not exists source(
   id integer primary key, machine text not null, app text not null, conversation text not null,
   parent text, parent_step text, state text not null, position integer not null default 0, mark text not null default '',
-  rules text not null, title text, cwd text, prs text not null default '[]', reader text not null default '{}',
+  rules text not null, withheld integer not null default 0, title text, cwd text, prs text not null default '[]', reader text not null default '{}',
   started integer, ended integer, received integer not null, lines integer not null default 0,
   unique(machine, app, conversation));
 create index if not exists source_parent on source(machine, app, parent);
@@ -125,7 +125,7 @@ export class TraceStore {
 
   /** @param {string} machine @returns {Position[]} */
   positions(machine) {
-    return this.sql('select app, conversation, parent, position, mark, state, rules from source where machine = ?').all(machine);
+    return this.sql('select app, conversation, parent, position, mark, state, rules, withheld from source where machine = ?').all(machine);
   }
 
   /** @param {string} machine @param {string} app @param {string} conversation */
@@ -149,6 +149,16 @@ export class TraceStore {
           .run(machine, head.app, head.conversation, 'active', head.rules, this.tools.now());
         source = this.find(machine, head.app, head.conversation);
       }
+      if (source.state === 'active') {
+        // A helper can appear after the chat it belongs to was deleted or excluded.
+        const { above } = this.lineage(machine, head.app, head.conversation, head.facts?.parent ?? source.parent);
+        const ended = above.find(s => s.state === 'deleted' || (s.state === 'excluded' && s.rules === head.rules));
+        if (ended) {
+          this.clear(source.id);
+          this.sql('update source set state = ?, rules = ?, parent = coalesce(?, parent) where id = ?').run(ended.state, head.rules, head.facts?.parent ?? null, source.id);
+          source = this.find(machine, head.app, head.conversation);
+        }
+      }
       if (source.state !== 'active') return positionOf(source);
       if (head.reset) { this.clear(source.id); source = { ...source, position: 0, mark: '', reader: '{}' }; }
       if (head.start !== source.position || (head.start > 0 && head.before !== source.mark)) throw new PositionError(positionOf(source));
@@ -156,8 +166,8 @@ export class TraceStore {
       const reader = JSON.parse(source.reader);
       this.readInto(source.id, adapter, lines, reader);
       this.addFacts(source.id, head.facts ?? {});
-      this.sql('update source set position = ?, mark = ?, rules = ?, reader = ?, received = ?, lines = lines + ? where id = ?')
-        .run(head.end, head.after, head.rules, JSON.stringify(reader), this.tools.now(), lines.length, source.id);
+      this.sql('update source set position = ?, mark = ?, rules = ?, reader = ?, received = ?, lines = lines + ?, withheld = withheld + ? where id = ?')
+        .run(head.end, head.after, head.rules, JSON.stringify(reader), this.tools.now(), lines.length, head.withheld, source.id);
       return positionOf(this.find(machine, head.app, head.conversation));
     });
   }
@@ -226,44 +236,63 @@ export class TraceStore {
     this.sql('delete from words where rowid in (select text.n from text join step on step.n = text.step where step.source = ?)').run(source);
     this.sql('delete from text where step in (select n from step where source = ?)').run(source);
     for (const table of ['step', 'chunk', 'unknown']) this.sql(`delete from ${table} where source = ?`).run(source);
-    this.sql(`update source set position = 0, mark = '', reader = '{}', title = null, cwd = null, prs = '[]', started = null, ended = null, lines = 0 where id = ?`).run(source);
+    this.sql(`update source set position = 0, mark = '', reader = '{}', title = null, cwd = null, prs = '[]', started = null, ended = null, lines = 0, withheld = 0 where id = ?`).run(source);
   }
 
-  /** A conversation, the one that started it and every helper of either. @param {number} id @returns {any[]} */
-  family(id) {
-    let top = this.sql('select * from source where id = ?').get(id);
-    const seen = new Set();
-    while (top?.parent && !seen.has(top.id)) {
-      seen.add(top.id);
-      const up = this.find(top.machine, top.app, top.parent);
-      if (!up) break;
-      top = up;
+  /** The conversations above one, and the id of the first of them, which need not be here itself.
+   * @param {string} machine @param {string} app @param {string} conversation @param {string|null} parent */
+  lineage(machine, app, conversation, parent) {
+    /** @type {any[]} */
+    const above = [];
+    const seen = new Set([conversation]);
+    let top = conversation;
+    for (let up = parent; up && !seen.has(up);) {
+      seen.add(top = up);
+      const row = this.find(machine, app, up);
+      if (row) above.push(row);
+      up = row?.parent ?? null;
     }
-    const out = [top];
-    for (let i = 0; i < out.length; i++) {
-      for (const child of this.sql('select * from source where machine = ? and app = ? and parent = ?').all(out[i].machine, out[i].app, out[i].conversation)) {
-        if (!out.some(s => s.id === child.id)) out.push(child);
-      }
-    }
-    return out;
+    return { above, top };
   }
 
   /**
-   * Stop holding a set of conversations, or start again. Only ids are kept.
+   * Drop what is held of a conversation with everything above and below it.
+   * The top one gets a row even if it was never here, so that a helper that
+   * turns up later is recognized.
+   * @param {any} source @param {'excluded'|'deleted'} state @param {string} rules @returns {number} how many had something stored
+   */
+  retire(source, state, rules) {
+    const { machine, app } = source;
+    const { top } = this.lineage(machine, app, source.conversation, source.parent);
+    this.sql('insert into source(machine, app, conversation, state, rules, received) values(?, ?, ?, ?, ?, ?) on conflict do nothing').run(machine, app, top, state, rules, this.tools.now());
+    const family = [this.find(machine, app, top)];
+    for (const s of family) {
+      for (const child of this.sql('select * from source where machine = ? and app = ? and parent = ?').all(machine, app, s.conversation)) {
+        if (!family.some(f => f.id === child.id)) family.push(child);
+      }
+    }
+    for (const s of family) {
+      if (state === 'excluded' && (s.state === 'deleted' || s.state === 'expired')) continue;
+      if (s.position > 0) this.clear(s.id);
+      this.forgetThread(machine, s.conversation);
+      this.sql('update source set state = ?, rules = ? where id = ?').run(state, rules, s.id);
+    }
+    return family.filter(s => s.position > 0).length;
+  }
+
+  /**
+   * Stop holding a set of conversations and their families, or start again. Only ids are kept.
    * @param {string} machine @param {{ app: string, conversation: string, parent?: string }[]} list @param {'excluded'|'active'} state @param {string} rules
    */
   mark(machine, list, state, rules) {
     this.transaction(() => {
       for (const item of list) {
         if (!adapterFor(item.app)) continue;
+        this.sql(`insert into source(machine, app, conversation, parent, state, rules, received) values(?, ?, ?, ?, ?, ?, ?)
+          on conflict do update set parent = coalesce(parent, excluded.parent)`).run(machine, item.app, item.conversation, item.parent ?? null, state, rules, this.tools.now());
         const source = this.find(machine, item.app, item.conversation);
-        if (!source) {
-          this.sql('insert into source(machine, app, conversation, parent, state, rules, received) values(?, ?, ?, ?, ?, ?, ?)')
-            .run(machine, item.app, item.conversation, item.parent ?? null, state, rules, this.tools.now());
-        } else if (source.state === 'active' || source.state === 'excluded') {
-          if (state === 'excluded') { this.clear(source.id); this.forgetThread(machine, item.conversation); }
-          this.sql('update source set state = ?, rules = ? where id = ?').run(state, rules, source.id);
-        }
+        if (state === 'excluded') this.retire(source, state, rules);
+        else if (source.state === 'active' || source.state === 'excluded') this.sql('update source set state = ?, rules = ? where id = ?').run(state, rules, source.id);
       }
     });
   }
@@ -273,19 +302,14 @@ export class TraceStore {
     this.sql('delete from thread where machine = ? and conversation = ?').run(machine, conversation);
   }
 
-  /** Delete a conversation with its helpers. It is not collected again. @param {number} id @param {SourceState} [state] @returns {number} */
-  remove(id, state = 'deleted') {
-    if (!this.sql('select 1 from source where id = ?').get(id)) return 0;
-    const family = this.family(id);
-    this.transaction(() => {
-      for (const s of family) {
-        this.clear(s.id);
-        this.forgetThread(s.machine, s.conversation);
-        this.sql('update source set state = ? where id = ?').run(state, s.id);
-      }
-    });
+  /** Delete a conversation with its family. It is not collected again. @param {number} id @returns {number} */
+  remove(id) {
+    const source = this.sql('select * from source where id = ?').get(id);
+    if (!source) return 0;
+    let removed = 0;
+    this.transaction(() => { removed = this.retire(source, 'deleted', source.rules); });
     this.scrub();
-    return family.length;
+    return removed;
   }
 
   /**
@@ -307,7 +331,9 @@ export class TraceStore {
     const old = this.sql(`select id from source where state = 'active' and coalesce(ended, received) < ?`).all(this.tools.now() - days * DAY_MS);
     this.transaction(() => {
       for (const { id } of old) {
+        const s = this.sql('select machine, conversation from source where id = ?').get(id);
         this.clear(id);
+        this.forgetThread(s.machine, s.conversation);
         this.sql(`update source set state = 'expired' where id = ?`).run(id);
       }
     });
@@ -315,12 +341,12 @@ export class TraceStore {
     return old.length;
   }
 
-  /** What T3 Code knows about conversations. @param {string} machine @param {any[]} threads */
+  /** What T3 Code knows about conversations that are held here. @param {string} machine @param {any[]} threads */
   putThreads(machine, threads) {
     this.transaction(() => {
       for (const { conversation, ...data } of threads) {
-        const gone = this.sql(`select 1 from source where machine = ? and conversation = ? and state <> 'active'`).get(machine, conversation);
-        if (!gone) this.sql('insert into thread(machine, conversation, data) values(?, ?, ?) on conflict do update set data = excluded.data').run(machine, conversation, JSON.stringify(data));
+        const held = this.sql(`select 1 from source where machine = ? and conversation = ? and state = 'active'`).get(machine, conversation);
+        if (held) this.sql('insert into thread(machine, conversation, data) values(?, ?, ?) on conflict do update set data = excluded.data').run(machine, conversation, JSON.stringify(data));
       }
     });
   }
@@ -392,7 +418,8 @@ export class TraceStore {
     return this.sql(`select s.id, s.machine, s.app, s.conversation, s.cwd, s.started, s.ended, s.lines, s.prs, t.data as thread,
         (select sum(input + output + cache_read + cache_write) from step where source = s.id) as tokens
       from source s left join thread t on t.machine = s.machine and t.conversation = s.conversation
-      where s.state = 'active' and s.parent is null and coalesce(s.ended, 0) < ? order by s.ended desc limit ?`).all(before, Math.min(limit, 1000))
+      where s.state = 'active' and coalesce(s.ended, 0) < ?
+        and not exists (select 1 from source p where p.machine = s.machine and p.app = s.app and p.conversation = s.parent and p.state = 'active') order by s.ended desc limit ?`).all(before, Math.min(limit, 1000))
       .map(s => ({ ...s, title: this.titleOf(s.id), prs: JSON.parse(s.prs), thread: s.thread ? JSON.parse(s.thread) : null }));
   }
 
@@ -452,5 +479,5 @@ export class TraceStore {
 
 /** @param {any} s @returns {Position} */
 function positionOf(s) {
-  return { app: s.app, conversation: s.conversation, parent: s.parent, position: s.position, mark: s.mark, state: s.state, rules: s.rules };
+  return { app: s.app, conversation: s.conversation, parent: s.parent, position: s.position, mark: s.mark, state: s.state, rules: s.rules, withheld: s.withheld };
 }

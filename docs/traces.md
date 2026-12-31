@@ -49,11 +49,11 @@ A chat you delete in T3 Code stays in the store until you delete it here.
 
 ## What is left out
 
-**Excluded folders.** `traces.exclude` holds parts of folder paths, matched in any case. A conversation that ran in such a folder, or used a tool on something in it, is not sent, and neither are its helpers. If a conversation reaches an excluded folder later, the hub drops what it had. In any other conversation, a text that names an excluded folder is replaced by a note. Changing the list applies to conversations already collected too.
+**Excluded folders.** `traces.exclude` holds parts of folder paths, matched in any case. A conversation that ran in such a folder, or used a tool on something in it, is not sent, and neither are its helpers. If a conversation reaches an excluded folder later, the hub drops what it had. In any other conversation, a text that names an excluded folder is replaced by a note. Changing the list applies to conversations already collected too, as long as their files are still on the computer. Delete the others by hand if the change concerns them.
 
 An excluded folder is recognized by its name. Text copied from it by hand into another conversation is not.
 
-**Credentials.** Before a line is sent, the collector replaces API keys, tokens, passwords, cookies, authorization headers and private keys with `[REDACTED]`. It finds them by their known shapes, by the name they are assigned to, and by value for every credential in TeamClaude's own config. It cannot recognize a password that stands in a sentence without a name. Delete such a conversation, and change the password.
+**Credentials.** Before a line is sent, the collector replaces API keys, tokens, passwords, cookies, authorization headers and private keys with `[REDACTED]`. It finds them by their known shapes, by the name they are assigned to, and by value for every credential in TeamClaude's own config. It cannot recognize a password that stands in a sentence without a name, and may miss the end of an unquoted one with spaces in it. Delete such a conversation, and change the password.
 
 ## Who can read it
 
@@ -64,7 +64,7 @@ An excluded folder is recognized by its name. Text copied from it by hand into a
 
 ## How it keeps count
 
-The hub remembers how far each file was read, and takes new lines only when they follow on from there. Stopping either side, losing the network or running two collectors leaves no gap and nothing double. A line still being written waits until it is complete. A replaced file is read again from its start.
+The hub remembers how far each file was read, and takes new lines only when they follow on from there. Stopping either side, losing the network or running two collectors leaves no gap and nothing double. A line still being written waits until it is complete. A replaced file is read again from its start. The collector notices that by the end of the part it had read, so a change only in the middle of a file is not seen.
 
 The lines are stored as they were sent, compressed, next to the steps read from them. After an update that reads them better, the steps are built again from the stored lines. Record types TeamClaude has no rule for are kept and counted. `teamclaude traces status` lists them.
 
@@ -74,6 +74,8 @@ The hub removes a conversation when nothing was added to it for `keepDays` days.
 
 - Conversations an app does not save, such as Claude Code runs with session saving turned off. [Request logging](usage.md#request-logging) sees those if they go through the proxy.
 - The apps it has no reader for, such as OpenCode and Cursor.
+- A single line over 64 MB. The store gets a note of its size, and the line stays in its file. If an excluded folder's name is in it, the whole conversation is left out.
+- A Codex or Grok file that does not say yet whose helper it is. It waits, and counts as waiting in `status`, until that is written.
 - Thinking that the provider sends encrypted or shortened. Only what is in the file is collected.
 
 ## Settings

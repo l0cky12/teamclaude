@@ -28,7 +28,7 @@ export const grok = {
     try {
       const s = JSON.parse(readFileSync(path.join(path.dirname(file), 'summary.json'), 'utf8'));
       return { title: s.generated_title || undefined, cwd: s.info?.cwd, parent: s.parent_session_id || undefined };
-    } catch { return {}; }
+    } catch { return null; }
   },
   touched(r) {
     const u = r.params?.update ?? {};

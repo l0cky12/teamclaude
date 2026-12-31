@@ -55,6 +55,29 @@ test('credentials without a known shape are found by what they are called', () =
   assert.equal(clean({ refresh_token: 'short1' }).value.refresh_token, '[REDACTED]');
 });
 
+test('a credential of several words is removed to its last one', () => {
+  const { clean } = createRedactor();
+  for (const [text, left] of [
+    ['password="alpha beta gamma" next', 'password="[REDACTED]" next'],
+    ["DB_PASSWORD='alpha beta gamma'; next", "DB_PASSWORD='[REDACTED]'; next"],
+    ['{\\"password\\": \\"alpha beta gamma\\", \\"next\\": 1}', '{\\"password\\": \\"[REDACTED]\\", \\"next\\": 1}'],
+    ['password="alpha \\"beta\\" gamma" next', 'password="[REDACTED]" next'],
+    ['password="alpha beta gamma', 'password="[REDACTED]'],
+    ['mysql --password "alpha beta gamma" next', 'mysql --password "[REDACTED]" next'],
+    ['user: me\n  password: alpha beta gamma\nnext', 'user: me\n  password: [REDACTED]\nnext'],
+    [`Authorization: token ${body}\nnext`, 'Authorization: [REDACTED]\nnext'],
+    ['curl -H "Authorization: alpha beta gamma" next', 'curl -H "Authorization: [REDACTED]" next'],
+    ['Authorization: Digest username="me", response="alpha"\nnext', 'Authorization: [REDACTED]\nnext'],
+    ["curl -H 'X-Api-Key: alpha beta' next", "curl -H 'X-Api-Key: [REDACTED]' next"],
+    ['curl -u me:alphabeta next', 'curl -u me:[REDACTED] next'],
+  ]) assert.equal(clean(text).value, left);
+});
+
+test('reading a long line stays fast', () => {
+  const { clean } = createRedactor();
+  for (const piece of ['password="', 'authorization: ', 'password ', 'x-token', '--secret "', '\\"', '-----BEGIN PRIVATE']) clean(piece.repeat(200_000));
+});
+
 test('the credentials TeamClaude holds are found in any spelling', () => {
   const plain = 'nothing-about-it-looks-secret';
   const secrets = secretsIn({ proxy: { apiKey: plain }, accounts: [{ name: 'a@example.com', refreshToken: `${plain}-2` }] });
@@ -76,6 +99,12 @@ test('a text that names an excluded folder is withheld as a whole', () => {
   assert.equal(withheld, 1);
   assert.equal(r.touches({ cwd: '/home/me/CLIENT-WORK/x' }), true);
   assert.equal(r.touches({ cwd: '/home/me/work' }), false);
+});
+
+test('an excluded path with a backslash is found in a line and in a value', () => {
+  const r = createRedactor({ exclude: ['work\\client'] });
+  assert.equal(r.touches(JSON.stringify({ cwd: 'C:\\work\\client\\x' })), true);
+  assert.equal(r.clean('C:\\work\\client').withheld, 1);
 });
 
 test('a change of the excluded folders is visible, and one that matches everything is refused', () => {
