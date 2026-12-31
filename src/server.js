@@ -804,6 +804,19 @@ export function resolveClientAuth(proxyConfig, presented) {
 }
 
 /**
+ * The proxy key a request presents: `x-api-key`, or on the T3 Code quota
+ * source also `Authorization: Bearer`, the only credential T3 Code can send.
+ * Not on any other route, where a bearer is the client's own upstream login.
+ * @param {import('node:http').IncomingMessage} req
+ * @returns {string|string[]|undefined}
+ */
+function presentedProxyKey(req) {
+  const key = req.headers['x-api-key'];
+  if (key !== undefined || req.method !== 'GET' || req.url !== '/teamclaude/quota-source') return key;
+  return /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
+}
+
+/**
  * Whether any proxy key is configured: the shared apiKey or a usable client
  * key. Without one, resolveClientAuth admits everybody and a match proves
  * nothing about the caller.
@@ -1125,7 +1138,7 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
       // request (not captured at creation) so a reload that edits clientKeys
       // applies to a running server, matching how eventLogging/blockedModels
       // are read live further down the pipeline.
-      const clientKey = req.headers['x-api-key'];
+      const clientKey = presentedProxyKey(req);
       const isLocal = loopbackExempt(req.headers, req.socket.remoteAddress, config.proxy);
       const auth = resolveClientAuth(config.proxy, clientKey);
       if (!auth.ok && !isLocal) {

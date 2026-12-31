@@ -992,15 +992,30 @@ A caller can name its own requests, so the proxy's log lines and activity can be
 http://localhost:3456/teamclaude/quota-source
 ```
 
-Leave the bearer token empty. The limits then appear under **Usage → Limits**: one entry each for Claude, Codex and Grok, with a 5-hour and a weekly bar where the accounts report one.
+Leave the bearer token empty when T3 Code's server runs on the same machine as the proxy. For a server on another machine, see [below](#t3-code-on-another-machine). The limits then appear under **Usage → Limits**: one entry each for Claude, Codex and Grok, with a 5-hour and a weekly bar where the accounts report one.
 
 - Each bar is the plain average of the accounts that report that limit, so 50% means about half the pool's allowance is used. Accounts count equally whatever their plan, so with mixed plans it is an estimate. For tier-weighted figures use [`GET /teamclaude/quota`](quota.md#fleet-quota-endpoint).
 - The reset time is the next one in the pool: when the first account gets its allowance back, not all of them.
 - Disabled accounts and accounts that need a new sign-in are left out. So is an account whose window has just reset, until it is read again.
 - Only percentages and reset times are sent, with no account names or emails. T3 Code's format has no place for tokens, cost or history; those stay on the [Insights page](#insights).
-- The T3 Code server has to run on the same machine as the proxy. T3 Code sends its token as `Authorization: Bearer`, and the proxy takes its key from another machine only as `x-api-key`.
 
 Reading it makes no provider call: it answers from the readings the proxy already holds, which are as fresh as [quota probing](quota.md) and traffic keep them.
+
+### T3 Code on another machine
+
+The dialog names the machine whose T3 Code server reads the address. When that is not the machine the proxy runs on, `localhost` is the wrong address and the proxy asks for a key:
+
+1. Make the proxy reachable from that machine: set [`proxy.host` and `proxy.apiKey`](configuration.md#fields).
+2. On the dashboard's **Clients** page, generate a client key for T3 Code. You can then revoke it without changing the shared key.
+3. In T3 Code, enter the proxy's address and paste the key as the bearer token:
+
+```
+http://<proxy address>:3456/teamclaude/quota-source
+```
+
+This is the only route that takes a proxy key as `Authorization: Bearer`; every other one takes it as `x-api-key`. A client key with `"scope": "inference"` is refused here.
+
+The proxy itself speaks plain HTTP, so the key crosses the network unencrypted. Use a private network such as Tailscale, or put an HTTPS reverse proxy in front and enter its `https://` address. T3 Code does not follow redirects, so enter the final address.
 
 ## Tools built by others
 

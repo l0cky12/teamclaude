@@ -97,3 +97,41 @@ test('the endpoint clears expired windows first and names no account', async t =
     ] }],
   });
 });
+
+// T3 Code on another machine can only send its token as a bearer. trustLoopback
+// off makes this loopback caller prove itself the way a remote one has to.
+test('a proxy key is accepted as a bearer token, on this route only', async t => {
+  const proxy = createProxyServer(new AccountManager([], 0.98), {
+    proxy: {
+      apiKey: 'tc-shared',
+      trustLoopback: false,
+      clientKeys: [{ name: 't3', key: 'tc-t3' }, { name: 'agent', key: 'tc-agent', scope: 'inference' }],
+    },
+    upstream: 'http://127.0.0.1:1',
+  });
+  t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const { port } = /** @type {import('node:net').AddressInfo} */ (proxy.address());
+  const status = async (/** @type {string} */ path, /** @type {Record<string, string>} */ headers, method = 'GET') => {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers });
+    await res.text();
+    return res.status;
+  };
+  const SOURCE = '/teamclaude/quota-source';
+
+  assert.equal(await status(SOURCE, { authorization: 'Bearer tc-shared' }), 200);
+  assert.equal(await status(SOURCE, { authorization: 'bearer tc-t3' }), 200, 'a client key, and any case of the scheme');
+  assert.equal(await status('/teamrouter/quota-source', { authorization: 'Bearer tc-t3' }), 200);
+  assert.equal(await status(SOURCE, { 'x-api-key': 'tc-shared' }), 200);
+
+  assert.equal(await status(SOURCE, {}), 401);
+  assert.equal(await status(SOURCE, { authorization: 'Bearer wrong' }), 401);
+  assert.equal(await status(SOURCE, { authorization: 'Basic tc-shared' }), 401);
+  assert.equal(await status(SOURCE, { authorization: 'Bearer tc-agent' }), 403, 'an inference key reaches no control route');
+
+  // Everywhere else the bearer is the client's own upstream credential.
+  for (const path of ['/teamclaude/quota', '/teamclaude/status', '/v1/messages']) {
+    assert.equal(await status(path, { authorization: 'Bearer tc-shared' }), 401, path);
+  }
+  assert.equal(await status(SOURCE, { authorization: 'Bearer tc-shared' }, 'POST'), 401);
+});
