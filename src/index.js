@@ -2,6 +2,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
 import { createWriteStream, existsSync } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
@@ -93,6 +94,7 @@ import { accountSyncMode, createSyncTransport, peerStoreApi, storeLabel, INSTANC
 import { createSyncStore } from './sync-store.js';
 import { ClusterMonitor } from './sync-cluster.js';
 import { configuredPeers, instanceName } from './peers.js';
+import { JoinError, joinFleet } from './join.js';
 import { MachineFleet } from './machine-fleet.js';
 import { MachineMonitor } from './machine-monitor.js';
 import { readPeerUsage } from './usage-share.js';
@@ -387,6 +389,10 @@ switch (command) {
     break;
   case 'service':
     await serviceCommand();
+    process.exit(0);
+    break;
+  case 'join':
+    await joinCommand();
     process.exit(0);
     break;
   case 'probe':
@@ -3469,6 +3475,18 @@ async function connectCommand(action) {
 
 // ── service ─────────────────────────────────────────────────
 
+// Carry an explicit config path into the unit: a service started by launchd or
+// systemd does not inherit the shell's TEAMCLAUDE_CONFIG, so a non-default
+// config would silently be ignored and the service would serve a different
+// (or empty) account list than the CLI does.
+function serviceConfigPath() {
+  return envVar('CONFIG') || null;
+}
+
+function installServiceHere() {
+  return installService({ configPath: serviceConfigPath() });
+}
+
 async function serviceCommand() {
   const sub = args[1] || 'status';
   const kind = serviceKind();
@@ -3477,15 +3495,10 @@ async function serviceCommand() {
     console.error('Run the proxy yourself with: teamclaude server --headless');
     process.exit(1);
   }
-  // Carry an explicit config path into the unit: a service started by launchd or
-  // systemd does not inherit the shell's TEAMCLAUDE_CONFIG, so a non-default
-  // config would silently be ignored and the service would serve a different
-  // (or empty) account list than the CLI does.
-  const configPath = envVar('CONFIG') || null;
 
   switch (sub) {
     case 'install': {
-      const res = await installService({ configPath });
+      const res = await installServiceHere();
       if (!res.ok) { console.error(`teamclaude service install failed: ${res.error}`); process.exit(1); }
       break;
     }
@@ -3495,7 +3508,7 @@ async function serviceCommand() {
       break;
     }
     case 'print':
-      process.stdout.write(renderService({ configPath }));
+      process.stdout.write(renderService({ configPath: serviceConfigPath() }));
       break;
     case 'status': {
       const s = await serviceStatus();
@@ -3508,6 +3521,61 @@ async function serviceCommand() {
     default:
       console.error('Usage: teamclaude service <install|uninstall|status|print>');
       process.exit(1);
+  }
+}
+
+// ── join ────────────────────────────────────────────────────
+
+/**
+ * The link `join` needs, typed or piped in. It holds the other machine's proxy
+ * key, so it is never an argument (shell history and `ps` would keep it) and
+ * a terminal does not show it.
+ * @returns {Promise<string>}
+ */
+async function readJoinLink() {
+  const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  const tty = !!process.stdin.isTTY;
+  if (tty) process.stderr.write('Paste the link from the other machine\'s dashboard (Machines, Add a machine). It is not shown.\n> ');
+  const rl = createInterface({ input: process.stdin, output: silent, terminal: tty });
+  rl.on('SIGINT', () => process.exit(130));
+  /** @type {string} */
+  const line = await new Promise(resolve => { rl.once('line', resolve); rl.once('close', () => resolve('')); });
+  rl.close();
+  if (tty) process.stderr.write('\n');
+  return line.trim();
+}
+
+async function joinCommand() {
+  /** @type {{ name?: string, address?: string }} */
+  let opts = {};
+  try {
+    opts = parseArgs({ args: args.slice(1), options: { name: { type: 'string' }, address: { type: 'string' } } }).values;
+  } catch {
+    console.error('Usage: teamclaude join [--name <name>] [--address http://<address>:<port>]');
+    console.error('It asks for the link. Do not put the link on the command line: it holds a key.');
+    process.exit(1);
+  }
+  const kind = serviceKind();
+  try {
+    const listed = await joinFleet({ link: await readJoinLink(), ...opts }, {
+      load: loadOrCreateConfig,
+      update: async (change) => atomicConfigUpdate(change),
+      isUp: isServerUp,
+      hasService: async () => (await serviceStatus()).installed,
+      reload: notifyRunningServer,
+      startService: kind ? async () => {
+        const res = await installServiceHere();
+        if (!res.ok) throw new JoinError(`The service could not be installed: ${res.error}`);
+        // Allowed without root for one's own user on most systems. Where it
+        // is not, installService has printed the command to run.
+        if (kind === 'systemd') spawnSync('loginctl', ['enable-linger'], { stdio: 'ignore' });
+      } : null,
+    });
+    console.log(`Done. This machine is on the other one's Machines page as "${listed.name}" (${listed.url}).`);
+  } catch (err) {
+    if (!(err instanceof JoinError || err instanceof ConfigOpError)) throw err;
+    console.error(`teamclaude join: ${err.message}`);
+    process.exit(1);
   }
 }
 
@@ -4761,6 +4829,10 @@ Commands:
                       is kept unless --replace; --status only shows each one
   disconnect [all|claude|codex|grok ...]
                       Take out the settings connect wrote, and only those
+  join [--name <name>] [--address <url>]
+                      Show this machine on another one's Machines page: turns
+                      monitoring on, installs the service and links it there.
+                      Asks for the link that dashboard shows (Add a machine)
   service <sub>       Run the proxy as a user service that starts at login and
                       restarts on its own: install | uninstall | status | print
                       (LaunchAgent on macOS, systemd --user unit on Linux;

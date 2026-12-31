@@ -61,7 +61,8 @@ NixOS and Home Manager modules (`flake.nix`, `nix/`), and
     `config-ops`, `client-usage`, `usage-import`, `session-titles`, `terminal-title`,
     `early-log`, `event-log` (the dashboard's Logs page).
   - Machines page: `machine-readings`, `machine-monitor`, `machine-docker`,
-    `machine-threads` (and its worker), `machine-fleet`, `machine-page`.
+    `machine-threads` (and its worker), `machine-fleet`, `machine-page`,
+    `join` (`teamclaude join`).
   - Infrastructure: `config` (`withConfigLock`, `atomicConfigUpdate`),
     `crash-log`, `event-loop-monitor`, `safe-text`, `updater`, `service`,
     `alias`, `claude-env`, `brand`, `types` (shared JSDoc typedefs only).
@@ -70,6 +71,9 @@ NixOS and Home Manager modules (`flake.nix`, `nix/`), and
   outside `test/` so `node --test` doesn't run it as a test.
 - `docs/`: user documentation: accounts, configuration, proxy modes, quota,
   routing, usage, compliance.
+- `.agents/skills/`: skills for agents working here. `sharpen` is copied
+  unchanged from [pstack-claude](https://github.com/michael-denyer/pstack-claude/tree/745138497d0331e4888a0555ef0d987a6800f793/plugins/pstack/skills/sharpen)
+  (MIT). Claude Code finds it through the link in `.claude/skills/`.
 
 ## How a request flows
 
