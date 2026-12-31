@@ -71,6 +71,9 @@ NixOS and Home Manager modules (`flake.nix`, `nix/`), and
   outside `test/` so `node --test` doesn't run it as a test.
 - `docs/`: user documentation: accounts, configuration, proxy modes, quota,
   routing, usage, compliance.
+- `.agents/skills/`: skills for agents working here. `sharpen` is copied
+  unchanged from [pstack-claude](https://github.com/michael-denyer/pstack-claude/tree/745138497d0331e4888a0555ef0d987a6800f793/plugins/pstack/skills/sharpen)
+  (MIT). Claude Code finds it through the link in `.claude/skills/`.
 
 ## How a request flows
 
