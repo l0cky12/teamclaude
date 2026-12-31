@@ -21,6 +21,7 @@ import { BodyWriter, truncationNote } from './request-log.js';
 import { upstreamFetch, upstreamPoolStatus, resolveHeadersTimeout } from './upstream-fetch.js';
 import { accountRefusal, creditsRequiredRefusal, isRefused } from './account-refusal.js';
 import { applyAuthHeaders, upstreamFor, upstreamPathFor, rewritesBody, defaultHeadersTimeoutFor, providerForRequest, providerForHost, interceptHostsFor, providerOf, isSubscriptionAccount, canServeProvider, DEFAULT_PROVIDER, PROVIDERS } from './provider.js';
+import { buildQuotaSource } from './quota-source.js';
 import { matchAccounts } from './identity.js';
 import { tunnelTls } from './sx.js';
 import { createEgressGuard } from './egress-guard.js';
@@ -1663,6 +1664,15 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
         const extra = hooks.getQuotaExtra?.() || {};
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ...accountManager.getQuotaSummary(), ...extra }, null, 2));
+        return;
+      }
+
+      // The same limits averaged per provider, in the format T3 Code reads
+      // (quota-source.js). Readings already held; never reaches upstream.
+      if (req.method === 'GET' && req.url === '/teamclaude/quota-source') {
+        accountManager.sweepExpiredQuotas();
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(buildQuotaSource(accountManager.accounts), null, 2));
         return;
       }
 

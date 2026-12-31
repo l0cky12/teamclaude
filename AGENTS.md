@@ -50,7 +50,7 @@ NixOS and Home Manager modules (`flake.nix`, `nix/`), and
     `classification-path`, `forward-target`, `model`, `provider` (the
     `PROVIDERS` map).
   - Quota: `prober`, `warmer`, `warmup-schedule`, `forecast`, `outside-spend`,
-    `rollover`, `quota-summary`, `backend-quota`, `codex-quota`,
+    `rollover`, `quota-summary`, `quota-source`, `backend-quota`, `codex-quota`,
     `codex-usage`, `codex-reset-credits`, `claude-resets`.
   - Request/response body handling: `account-uuid-rewrite`,
     `tool-pair-sanitize`, `cache-control-sanitize`, `content-block-sanitize`,

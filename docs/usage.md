@@ -208,6 +208,8 @@ Control-plane **writes** (`reload`, `switch`, `session-pin`, `threshold`, `prior
 
 `GET /teamclaude/quota` is the compact read endpoint for status-line integrations. It returns tier-weighted fleet aggregates and the underlying per-account limits; see [Fleet quota endpoint](quota.md#fleet-quota-endpoint).
 
+`GET /teamclaude/quota-source` is the same readings averaged into one entry per provider, for [T3 Code's Usage page](#limits-in-t3-code).
+
 `GET /teamclaude/session-advice?session=<id>` answers which account one session is on and whether to move it, and `POST /teamclaude/session-advice/decline` holds that advice; see [Session move advice](routing.md#session-move-advice). Both are refused for a client key.
 
 Switching the account by hand has the same headless path — the equivalent of pressing **s** in the TUI and confirming with the default target selected:
@@ -981,6 +983,24 @@ A caller can name its own requests, so the proxy's log lines and activity can be
 - The id is for correlation only. It is not an identity, it is not used to deduplicate requests, and it never affects which account is chosen. The inbound `x-request-id` is still forwarded upstream as the caller sent it.
 - Each upstream attempt's request-log file starts with a header such as `=== REQUEST (account: live, retry: 1, attempt: 2, request: 1, caller: ticket.42) ===`. `request` is the proxy's number for the request, `attempt` counts the upstream sends for it (a failover, a 429 retry and a stream-failure hop each add one), and `caller` is the caller's id. A hop that is answered with a 401 writes no file of its own, so the files show the attempt that answered.
 - The activity hooks (`onRequestStart`, `onRequestEnd`) carry `callerRequestId`, and `onRequestEnd` also carries `attempts`.
+
+## Limits in T3 Code
+
+[T3 Code](https://t3.codes) can show the pool's limits on its own Usage page. In T3 Code, open **Settings → Providers → Usage sources → Add source → HTTP quota source** and enter:
+
+```
+http://localhost:3456/teamclaude/quota-source
+```
+
+Leave the bearer token empty. The limits then appear under **Usage → Limits**: one entry each for Claude, Codex and Grok, with a 5-hour and a weekly bar where the accounts report one.
+
+- Each bar is the plain average of the accounts that report that limit, so 50% means about half the pool's allowance is used. Accounts count equally whatever their plan, so with mixed plans it is an estimate. For tier-weighted figures use [`GET /teamclaude/quota`](quota.md#fleet-quota-endpoint).
+- The reset time is the next one in the pool: when the first account gets its allowance back, not all of them.
+- Disabled accounts and accounts that need a new sign-in are left out. So is an account whose window has just reset, until it is read again.
+- Only percentages and reset times are sent, with no account names or emails. T3 Code's format has no place for tokens, cost or history; those stay on the [Insights page](#insights).
+- The T3 Code server has to run on the same machine as the proxy. T3 Code sends its token as `Authorization: Bearer`, and the proxy takes its key from another machine only as `x-api-key`.
+
+Reading it makes no provider call: it answers from the readings the proxy already holds, which are as fresh as [quota probing](quota.md) and traffic keep them.
 
 ## Tools built by others
 
