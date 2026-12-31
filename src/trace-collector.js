@@ -196,11 +196,12 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
     } catch { return undefined; }
   }
 
-  /** @param {SessionFile} f */
+  /** What is known of a file from beside it, cleaned, and a mark that changes when that does. @param {SessionFile} f */
   function besideOf(f) {
     const facts = f.adapter.beside(f.file);
     if (!facts) throw Object.assign(new Error('A file beside it is missing'), { code: 'ENOENT' });
-    return facts;
+    const { value } = redactor.clean({ ...facts, parent: f.parent });
+    return { facts: value, mark: markOf(Buffer.from(JSON.stringify(value))), touches: redactor.touches([f.file, Object.values(facts)]) };
   }
 
   /** @param {SessionFile[]} files @returns {SessionFile[][]} */
@@ -248,7 +249,7 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
 
   /** The same for what was not read yet of a whole file. @param {SessionFile} f */
   async function lookThrough(f) {
-    if (excludedThreads.has(f.conversation) || redactor.touches([f.file, Object.values(besideOf(f))])) return { touches: true, names: true };
+    if (excludedThreads.has(f.conversation) || besideOf(f).touches) return { touches: true, names: true };
     let names = false;
     for (let at = checked.get(f.key) ?? 0; at < f.size;) {
       const read = await readLines(f, at, now());
@@ -268,9 +269,13 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
     let reset = again || (!!at && !await continues(f, at));
     for (let tries = 0; ;) {
       const start = reset ? 0 : at?.position ?? 0;
-      if (start >= f.size && !reset) return 'sent';
-      const read = await readLines(f, start, now());
-      if (read.end === start) return 'sent';
+      const beside = besideOf(f);
+      if (beside.touches) return 'excluded';
+      let read = await readLines(f, start, now());
+      if (read.end === start) {
+        if (!at || !start || at.beside === beside.mark) return 'sent';
+        read = { lines: [], end: start, after: at.mark };
+      }
       if ((await lookAt(f, start, read)).touches) return 'excluded';
       let withheld = 0;
       const lines = read.lines.map(l => {
@@ -279,8 +284,7 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
         withheld += c.withheld;
         return { at: l.at, text: c.text };
       });
-      const facts = redactor.clean({ ...besideOf(f), parent: f.parent }).value;
-      const head = { app: f.adapter.app, conversation: f.conversation, start, end: read.end, before: reset ? '' : at?.mark ?? '', after: read.after, rules: redactor.rules, withheld, reset, facts };
+      const head = { app: f.adapter.app, conversation: f.conversation, start, end: read.end, before: reset ? '' : at?.mark ?? '', after: read.after, rules: redactor.rules, withheld, beside: beside.mark, reset, facts: beside.facts };
       try {
         const next = /** @type {Position} */ (await ask(hub, '/v1/append', { method: 'POST', body: encodeAppend(head, lines) }));
         known.set(f.key, next);
@@ -304,7 +308,7 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
     await post('/v1/mark', { state, rules: redactor.rules, list: family.map(f => ({ app: f.adapter.app, conversation: f.conversation, parent: f.parent })) });
     for (const f of family) {
       const old = positions?.get(f.key);
-      const kept = state === 'active' && old?.state === 'active' ? old : { app: f.adapter.app, conversation: f.conversation, parent: f.parent ?? null, position: 0, mark: '', withheld: 0 };
+      const kept = state === 'active' && old?.state === 'active' ? old : { app: f.adapter.app, conversation: f.conversation, parent: f.parent ?? null, position: 0, mark: '', withheld: 0, beside: '' };
       positions?.set(f.key, { ...kept, state, rules: redactor.rules });
     }
   }
@@ -326,7 +330,7 @@ export function createCollector({ home, hub, redactor, t3Home = path.join(home, 
     for (const [i, f] of family.entries()) {
       const p = held[i];
       if (p?.state === 'expired') continue;
-      if (p?.state === 'active' && !old && !excludedThreads.has(f.conversation) && p.position === f.size) {
+      if (p?.state === 'active' && !old && !excludedThreads.has(f.conversation) && p.position === f.size && p.beside === besideOf(f).mark) {
         if (compared.get(f.key) === f.mtime) continue;
         if (await continues(f, p)) { compared.set(f.key, f.mtime); continue; }
       }

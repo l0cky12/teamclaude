@@ -7,7 +7,7 @@ import { asText, errorType, textsOf, timeOf } from './trace-format.js';
 
 const QUIET = new Set(['background_tasks', 'current_mode_update', 'hook_annotation', 'hook_execution', 'plan',
   'memory_dream_completed', 'memory_dream_queued', 'memory_dream_started', 'task_backgrounded', 'task_completed',
-  'available_commands_update', 'session_info_update', 'usage_update', 'auto_compact_started', 'subagent_finished']);
+  'available_commands_update', 'session_info_update', 'usage_update', 'auto_compact_started', 'subagent_finished', 'compaction_checkpoint', 'session_recap']);
 
 /** @param {any} content @returns {string} */
 function plain(content) {
@@ -32,7 +32,8 @@ export const grok = {
   },
   touched(r) {
     const u = r.params?.update ?? {};
-    return [u.rawInput, u.locations, u.cwd, u.command];
+    const content = Array.isArray(u.content) ? u.content : [u.content];
+    return [u.rawInput, u.locations, u.cwd, u.command, content.map((/** @type {any} */ c) => [c?.uri, c?.resource?.uri, c?.path])];
   },
   read(r, at, state) {
     const u = r.params?.update;

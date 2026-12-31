@@ -25,7 +25,7 @@ import { READER_VERSION, packLines, unpackLines } from './trace-format.js';
 /** @typedef {{ exec: (sql: string) => void, prepare: (sql: string) => Statement, close: () => void }} Database */
 /** `excluded` and `deleted` hold no content, only the id, so the file is not collected again.
  * @typedef {'active'|'excluded'|'deleted'|'expired'} SourceState */
-/** @typedef {{ app: string, conversation: string, parent: string|null, position: number, mark: string, state: SourceState, rules: string, withheld: number }} Position */
+/** @typedef {{ app: string, conversation: string, parent: string|null, position: number, mark: string, state: SourceState, rules: string, withheld: number, beside: string }} Position */
 
 /** Zstandard, which the types for Node 20 do not know. */
 const zstd = /** @type {{ zstdCompressSync?: (b: Buffer) => Buffer, zstdDecompressSync?: (b: Buffer) => Buffer }} */ (/** @type {unknown} */ (zlib));
@@ -40,7 +40,7 @@ create table if not exists meta(key text primary key, value text) without rowid;
 create table if not exists source(
   id integer primary key, machine text not null, app text not null, conversation text not null,
   parent text, parent_step text, state text not null, position integer not null default 0, mark text not null default '',
-  rules text not null, withheld integer not null default 0, title text, cwd text, prs text not null default '[]', reader text not null default '{}',
+  rules text not null, withheld integer not null default 0, beside text not null default '', title text, cwd text, prs text not null default '[]', reader text not null default '{}',
   started integer, ended integer, received integer not null, lines integer not null default 0,
   unique(machine, app, conversation));
 create index if not exists source_parent on source(machine, app, parent);
@@ -125,7 +125,7 @@ export class TraceStore {
 
   /** @param {string} machine @returns {Position[]} */
   positions(machine) {
-    return this.sql('select app, conversation, parent, position, mark, state, rules, withheld from source where machine = ?').all(machine);
+    return this.sql('select app, conversation, parent, position, mark, state, rules, withheld, beside from source where machine = ?').all(machine);
   }
 
   /** @param {string} machine @param {string} app @param {string} conversation */
@@ -162,12 +162,12 @@ export class TraceStore {
       if (source.state !== 'active') return positionOf(source);
       if (head.reset) { this.clear(source.id); source = { ...source, position: 0, mark: '', reader: '{}' }; }
       if (head.start !== source.position || (head.start > 0 && head.before !== source.mark)) throw new PositionError(positionOf(source));
-      this.addChunk(source.id, head.start, head.end, lines);
+      if (head.end > head.start) this.addChunk(source.id, head.start, head.end, lines);
       const reader = JSON.parse(source.reader);
       this.readInto(source.id, adapter, lines, reader);
       this.addFacts(source.id, head.facts ?? {});
-      this.sql('update source set position = ?, mark = ?, rules = ?, reader = ?, received = ?, lines = lines + ?, withheld = withheld + ? where id = ?')
-        .run(head.end, head.after, head.rules, JSON.stringify(reader), this.tools.now(), lines.length, head.withheld, source.id);
+      this.sql('update source set position = ?, mark = ?, rules = ?, reader = ?, received = ?, lines = lines + ?, withheld = withheld + ?, beside = ? where id = ?')
+        .run(head.end, head.after, head.rules, JSON.stringify(reader), this.tools.now(), lines.length, head.withheld, head.beside, source.id);
       return positionOf(this.find(machine, head.app, head.conversation));
     });
   }
@@ -236,7 +236,7 @@ export class TraceStore {
     this.sql('delete from words where rowid in (select text.n from text join step on step.n = text.step where step.source = ?)').run(source);
     this.sql('delete from text where step in (select n from step where source = ?)').run(source);
     for (const table of ['step', 'chunk', 'unknown']) this.sql(`delete from ${table} where source = ?`).run(source);
-    this.sql(`update source set position = 0, mark = '', reader = '{}', title = null, cwd = null, prs = '[]', started = null, ended = null, lines = 0, withheld = 0 where id = ?`).run(source);
+    this.sql(`update source set position = 0, mark = '', reader = '{}', title = null, cwd = null, prs = '[]', started = null, ended = null, lines = 0, withheld = 0, beside = '' where id = ?`).run(source);
   }
 
   /** The conversations above one, and the id of the first of them, which need not be here itself.
@@ -479,5 +479,5 @@ export class TraceStore {
 
 /** @param {any} s @returns {Position} */
 function positionOf(s) {
-  return { app: s.app, conversation: s.conversation, parent: s.parent, position: s.position, mark: s.mark, state: s.state, rules: s.rules, withheld: s.withheld };
+  return { app: s.app, conversation: s.conversation, parent: s.parent, position: s.position, mark: s.mark, state: s.state, rules: s.rules, withheld: s.withheld, beside: s.beside };
 }

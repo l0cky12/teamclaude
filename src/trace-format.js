@@ -48,7 +48,7 @@ export const READER_VERSION = 1;
 
 /** The head of an append: which file, and which of its bytes the lines came from.
  * @typedef {{ app: App, conversation: string, start: number, end: number, before: string, after: string,
- *   rules: string, withheld: number, reset?: boolean, facts?: Facts }} AppendHead `withheld` counts the texts an excluded folder kept out. */
+ *   rules: string, withheld: number, beside: string, reset?: boolean, facts?: Facts }} AppendHead `withheld` counts the texts an excluded folder kept out; `beside` is a mark of `facts`. No lines, and an end at the start, sends only new facts. */
 /** One line of a session file and the byte it starts at there.
  * @typedef {{ at: number, text: string }} Line */
 

@@ -50,11 +50,11 @@ async function bodyOf(req) {
 function checkHead(h) {
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
   const word = (/** @type {unknown} */ s) => typeof s === 'string' && s.length <= 200;
-  if (!h || !word(h.app) || !word(h.conversation) || !h.conversation || !whole(h.start) || !whole(h.end) || h.end <= h.start || !word(h.before) || !word(h.after) || !word(h.rules) || !whole(h.withheld)) throw new BadRequest('The head is not valid');
+  if (!h || !word(h.app) || !word(h.conversation) || !h.conversation || !whole(h.start) || !whole(h.end) || h.end < h.start || (h.end === h.start && !h.start) || !word(h.before) || !word(h.after) || !word(h.rules) || !whole(h.withheld) || !word(h.beside)) throw new BadRequest('The head is not valid');
   if (h.reset && h.start !== 0) throw new BadRequest('A reset starts at 0');
   const f = h.facts ?? {};
   for (const k of ['title', 'cwd', 'parent', 'parentStep']) if (f[k] !== undefined && typeof f[k] !== 'string') throw new BadRequest(`facts.${k} is not text`);
-  return { app: h.app, conversation: h.conversation, start: h.start, end: h.end, before: h.before, after: h.after, rules: h.rules, withheld: h.withheld, reset: !!h.reset,
+  return { app: h.app, conversation: h.conversation, start: h.start, end: h.end, before: h.before, after: h.after, rules: h.rules, withheld: h.withheld, beside: h.beside, reset: !!h.reset,
     facts: { title: f.title, cwd: f.cwd, parent: f.parent, parentStep: f.parentStep } };
 }
 
@@ -77,7 +77,11 @@ export function createTraceHub({ store, keys }) {
     /** @type {any} */
     let data;
     try { data = route === 'POST /v1/append' ? decodeAppend(body) : JSON.parse(body); } catch { throw new BadRequest('Not readable'); }
-    if (route === 'POST /v1/append') return store.append(machine, checkHead(data.head), data.lines);
+    if (route === 'POST /v1/append') {
+      const head = checkHead(data.head);
+      if (data.lines.length && head.end === head.start) throw new BadRequest('Lines without bytes');
+      return store.append(machine, head, data.lines);
+    }
     if (route === 'POST /v1/report') { store.putReport(machine, data); store.scrub(); return {}; }
     if (route === 'POST /v1/threads') {
       if (!Array.isArray(data) || data.some(t => typeof t?.conversation !== 'string')) throw new BadRequest('Not a list of threads');

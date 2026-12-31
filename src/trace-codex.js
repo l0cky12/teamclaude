@@ -19,7 +19,7 @@ import { asText, errorType, textsOf, timeOf } from './trace-format.js';
 /** @typedef {import('./trace-format.js').ReadState} ReadState */
 
 const QUIET = new Set(['compacted', 'world_state', 'inter_agent_communication_metadata', 'event_msg/token_count',
-  'event_msg/thread_goal_updated', 'event_msg/agent_reasoning', 'event_msg/patch_apply_end', 'event_msg/web_search_end',
+  'event_msg/thread_goal_updated', 'event_msg/agent_reasoning', 'event_msg/sub_agent_activity', 'event_msg/patch_apply_end', 'event_msg/web_search_end',
   'event_msg/mcp_tool_call_end', 'event_msg/exec_command_end', 'event_msg/view_image_tool_call',
   'response_item/reasoning', 'response_item/additional_tools', 'response_item/agent_message', 'response_item/message',
   'response_item/ghost_snapshot', 'response_item/tool_search_call', 'response_item/tool_search_output', 'response_item/web_search_call']);
@@ -108,7 +108,7 @@ export const codex = {
     const p = r.payload ?? {};
     const i = p.item ?? {};
     return [p.cwd, p.workspace_roots, p.runtime_workspace_roots, p.git, p.arguments, r.type === 'response_item' ? p.input : undefined,
-      i.command, i.cwd, i.arguments, i.path, Object.keys(i.changes ?? p.changes ?? {})];
+      i.command, i.cwd, i.arguments, i.path, Array.isArray(i.content) ? i.content.map((/** @type {any} */ c) => c?.path) : undefined, p.local_images, Object.keys(i.changes ?? p.changes ?? {})];
   },
   read(r, at, state) {
     const p = r.payload ?? {};

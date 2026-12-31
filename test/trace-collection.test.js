@@ -294,6 +294,39 @@ world('a helper that does not say yet whose it is waits, and follows an excluded
   assert.deepEqual(await t.read('/v1/conversations'), []);
 });
 
+world('a file attached from an excluded folder, or a move into one, excludes the conversation', async t => {
+  const line = (/** @type {object} */ r) => `${JSON.stringify({ timestamp: at(1), ...r })}\n`;
+  claudeFile(t, 'attached.jsonl', line({ type: 'attachment', attachment: { type: 'file', filename: '/client-work/a', content: { file: { content: 'private' } } } }));
+  claudeFile(t, 'moved.jsonl', said(1, 'private') + line({ type: 'relocated', relocatedCwd: '/client-work' }));
+  claudeFile(t, 'worktree.jsonl', said(1, 'private') + line({ type: 'worktree-state', worktreeSession: { originalCwd: '/client-work' } }));
+  const dir = path.join(t.home, '.codex/sessions');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'rollout-1-0b0f7a30-6a55-4a8e-9a4a-2f5f7f0f2f11.jsonl'), line({ type: 'session_meta', payload: { id: 'x' } })
+    + line({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'i', content: [{ type: 'mention', name: 'a', path: '/client-work/a' }, { type: 'text', text: 'private' }] } } }));
+  const { apps } = await t.collector({ exclude: ['client-work'] }).pass();
+  assert.deepEqual([apps.claude.excluded, apps.codex.excluded], [3, 1]);
+  assert.ok(!onDisk(t).includes('private'));
+});
+
+world('what stands beside a file is followed after its last line: a new title arrives, an excluded folder takes it off', async t => {
+  const dir = path.join(t.home, '.grok/sessions/work/g1');
+  mkdirSync(dir, { recursive: true });
+  const summary = (/** @type {object} */ s) => writeFileSync(path.join(dir, 'summary.json'), JSON.stringify(s));
+  writeFileSync(path.join(dir, 'updates.jsonl'), `${JSON.stringify({ params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hello' } } } })}\n`);
+  summary({ info: { cwd: '/work' } });
+  let appends = 0;
+  const c = t.collector({ exclude: ['client-work'], ask: (hub, route, options) => { if (route === '/v1/append') appends++; return askHub(hub, route, options); } });
+  await c.pass();
+  summary({ info: { cwd: '/work' }, generated_title: 'Named later' });
+  await c.pass();
+  await c.pass();
+  assert.deepEqual([(await t.read('/v1/conversations'))[0].title, appends, await texts(t)], ['Named later', 2, ['hello']]);
+  summary({ info: { cwd: '/client-work' }, generated_title: 'Named later' });
+  await c.pass();
+  assert.deepEqual(await t.read('/v1/conversations'), []);
+  assert.ok(!onDisk(t).includes('Named later'));
+});
+
 world('excluding a chat takes off the helpers whose files are gone', async t => {
   const file = claudeFile(t, 's.jsonl', said(1, 'findable chat'));
   const helper = claudeFile(t, 's/subagents/agent-h.jsonl', said(2, 'findable helper'));
@@ -384,7 +417,7 @@ world('a computer\'s key adds its own conversations and reads none', async t => 
 world('the hub refuses what it cannot read, and takes nothing when its disk is nearly full', async t => {
   const post = (/** @type {string} */ route, /** @type {string} */ body) => askHub({ url: t.url, key: 'first' }, route, { method: 'POST', body });
   const bad = (/** @type {unknown} */ e) => e instanceof HubError && e.status === 400;
-  for (const body of ['', 'x\n', '{}\n', '{"app":"claude","conversation":"c","start":5,"end":2,"before":"","after":"","rules":"","withheld":0}\n', '{"app":"other","conversation":"c","start":0,"end":2,"before":"","after":"","rules":"","withheld":0}\n0 {}\n']) await assert.rejects(post('/v1/append', body), bad, body);
+  for (const body of ['', 'x\n', '{}\n', '{"app":"claude","conversation":"c","start":5,"end":2,"before":"","after":"","rules":"","withheld":0,"beside":""}\n', '{"app":"other","conversation":"c","start":0,"end":2,"before":"","after":"","rules":"","withheld":0,"beside":""}\n0 {}\n']) await assert.rejects(post('/v1/append', body), bad, body);
   await assert.rejects(post('/v1/mark', '{}'), bad);
   await assert.rejects(post('/v1/threads', '{}'), bad);
   claudeFile(t, 's.jsonl', said(1, 'later'));

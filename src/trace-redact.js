@@ -80,6 +80,19 @@ export function secretsIn(value, named = false) {
 /** @param {string} text */
 const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** A pattern for a text as it stands, and as JSON within JSON writes it: tool arguments are often such a string.
+ * @param {string} text */
+function inAnyJson(text) {
+  return [...text].map(c => {
+    if (c === '\\') return '\\\\+';
+    if (c === '/') return '\\\\*/';
+    if (c === '"') return '\\\\*"';
+    if (c < '\x7f') return escaped(c);
+    const codes = [...new Set([c, c.toUpperCase()])].map(v => v.split('').map(u => `\\\\+u${u.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
+    return `(?:${[escaped(c), ...codes].join('|')})`;
+  }).join('');
+}
+
 /**
  * @param {{ exclude?: string[], secrets?: string[] }} rules
  *   `exclude` holds parts of paths, matched in any case.
@@ -88,8 +101,7 @@ export function createRedactor({ exclude = [], secrets = [] } = {}) {
   const parts = [...new Set(exclude.map(p => p.trim().toLowerCase()).filter(Boolean))].sort();
   const short = parts.find(p => p.length < 3);
   if (short) throw new Error(`traces.exclude: "${short}" is too short and would match almost everything`);
-  // A path with a backslash is looked for in the way JSON writes it too: lines are searched before they are parsed.
-  const names = parts.length ? new RegExp(parts.flatMap(p => [p, JSON.stringify(p).slice(1, -1)]).map(escaped).join('|'), 'i') : null;
+  const names = parts.length ? new RegExp(parts.map(inAnyJson).join('|'), 'i') : null;
   const known = secrets.length ? new RegExp([...new Set(secrets)].sort((a, b) => b.length - a.length).map(escaped).join('|'), 'g') : null;
 
   /** @param {any} value @param {{ secrets: number, withheld: number }} count @param {boolean} secretField @returns {any} */

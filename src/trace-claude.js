@@ -16,7 +16,7 @@ import { errorType, textsOf, timeOf } from './trace-format.js';
 // Bookkeeping: request copies, UI state and hook notes. Kept as stored lines.
 const QUIET = new Set(['api-request', 'api-request-blob', 'api-request-route', 'api-request-shape', 'atis-latch',
   'queue-operation', 'last-prompt', 'mode', 'call-started', 'tools-used', 'agent-name', 'attachment', 'cost-state',
-  'session-owner', 'file-history-snapshot', 'summary', 'progress', 'permission-mode']);
+  'session-owner', 'file-history-snapshot', 'summary', 'progress', 'permission-mode', 'relocated', 'worktree-state']);
 const QUIET_SYSTEM = new Set(['stop_hook_summary', 'turn_duration', 'local_command', 'informational', 'away_summary']);
 
 /** @param {any} content */
@@ -96,7 +96,9 @@ export const claude = {
   },
   touched(r) {
     const blocks = Array.isArray(r.message?.content) ? r.message.content : [];
-    return [r.cwd, r.customTitle, r.aiTitle, r.prRepository,
+    const a = r.attachment ?? {};
+    // An attached file has its name apart from its contents, like a tool call.
+    return [r.cwd, r.relocatedCwd, r.worktreeSession, r.customTitle, r.aiTitle, r.prRepository, a.filename, a.path, a.planFilePath, a.outputFilePath,
       ...blocks.filter((/** @type {any} */ b) => b?.type === 'tool_use').map((/** @type {any} */ b) => b.input)];
   },
   read(r, _at, state) {

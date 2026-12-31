@@ -101,6 +101,21 @@ test('a text that names an excluded folder is withheld as a whole', () => {
   assert.equal(r.touches({ cwd: '/home/me/work' }), false);
 });
 
+test('an excluded path is found in JSON within JSON, however that writes it', () => {
+  const r = createRedactor({ exclude: ['Übung/private', 'work\\client'] });
+  for (const cwd of ['/home/übung/private/x', 'C:\\Work\\client\\x']) {
+    let text = cwd;
+    for (let depth = 0; depth < 3; depth++) {
+      assert.equal(r.touches(text), true, text);
+      assert.equal(r.clean(text).withheld, 1);
+      const ascii = text.replace(/[^\x00-\x7f]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).replaceAll('/', '\\/');
+      if (depth) assert.equal(r.touches(ascii), true, ascii);
+      text = JSON.stringify({ arguments: text });
+    }
+  }
+  assert.equal(r.touches('/home/work/other'), false);
+});
+
 test('an excluded path with a backslash is found in a line and in a value', () => {
   const r = createRedactor({ exclude: ['work\\client'] });
   assert.equal(r.touches(JSON.stringify({ cwd: 'C:\\work\\client\\x' })), true);
