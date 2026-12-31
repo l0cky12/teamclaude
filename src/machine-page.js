@@ -19,7 +19,11 @@
  *   running: string, total: string, busy: boolean, history: (number|null)[], facts: [string, string][],
  * }} MachineRow
  * @typedef {{ key: string, label: string, icon: string, count: string, threads: string, open: boolean, rows: MachineRow[], empty: string }} MachineGroup
- * @typedef {{ summary: string, alerts: string[], groups: MachineGroup[] }} MachinesView
+ * @typedef {{
+ *   key: string, label: string, icon: string, value: string, of: string, note: string,
+ *   ticks?: { name: string, status: string, tone: Tone }[], history?: (number|null)[], percent?: number,
+ * }} MachineTile  one figure for all machines together; beside it a tick per machine, a line or a bar
+ * @typedef {{ tiles: MachineTile[], alerts: string[], groups: MachineGroup[] }} MachinesView
  */
 
 /** A reading older than this is called stale: six rounds were missed. */
@@ -76,6 +80,12 @@ export function machineAmount(a) {
     return v < 100 ? v.toFixed(1) : String(Math.round(v));
   };
   return size(a.used) + ' of ' + size(a.total) + (big ? ' TiB' : ' GiB');
+}
+
+/** "822.1 GiB". @param {number} bytes */
+export function machineSize(bytes) {
+  const big = bytes >= 1024 ** 4;
+  return (bytes / (big ? 1024 ** 4 : 1024 ** 3)).toFixed(1) + (big ? ' TiB' : ' GiB');
 }
 
 /**
@@ -202,6 +212,90 @@ export function containerRows(machine) {
 }
 
 /**
+ * The figures for all machines together. A share is of everything they have
+ * between them, so 64 busy cores weigh more than 2 idle ones. A guest whose
+ * host is counted too is left out: its use is already part of the host's.
+ * @param {Machine[]} machines
+ * @returns {MachineTile[]}
+ */
+export function machineTiles(machines) {
+  const rows = machines.map(machineRow);
+  const up = rows.filter(r => r.status === 'Up' || r.status === 'Stale').length;
+  const down = rows.filter(r => r.status === 'Down').length;
+  const live = machines.filter(m => m.state === 'ok' && m.snapshot && m.snapshot.ageSeconds <= MACHINE_STALE_SECONDS);
+  /** @param {Machine} m */
+  const hostOf = m => {
+    const name = m.snapshot ? m.snapshot.runsOn.trim().toLowerCase() : '';
+    return name ? live.find(h => h !== m && h.name.trim().toLowerCase() === name) : undefined;
+  };
+  /** @param {Machine} m @param {Machine[]} counted */
+  const within = (m, counted) => {
+    const seen = [m];
+    for (let h = hostOf(m); h && !seen.includes(h); h = hostOf(h)) {
+      if (counted.includes(h)) return true;
+      seen.push(h);
+    }
+    return false;
+  };
+  /**
+   * @param {string} key @param {string} label @param {string} icon
+   * @param {(s: Snapshot) => Amount|null} take
+   * @param {(all: Amount) => string} say
+   * @returns {{ tile: MachineTile, counted: Machine[] }}
+   */
+  const average = (key, label, icon, take, say) => {
+    const read = live.filter(m => m.snapshot && take(m.snapshot));
+    const counted = read.filter(m => !within(m, read));
+    const all = { used: 0, total: 0 };
+    for (const m of counted) {
+      const a = m.snapshot && take(m.snapshot);
+      if (a) { all.used += a.used; all.total += a.total; }
+    }
+    if (!all.total) return { tile: { key, label, icon, value: '–', of: '', note: 'No current reading' }, counted };
+    const percent = Math.min(100, all.used / all.total * 100);
+    // Say so when a machine that is up has no such reading to count.
+    const note = say(all) + (read.length < up ? ' · ' + read.length + ' of ' + up + ' online' : '');
+    return { tile: { key, label, icon, value: percent.toFixed(1) + '%', of: '', note, percent }, counted };
+  };
+  const bytes = (/** @type {Amount|string} */ v) => (typeof v === 'object' ? v : null);
+  const available = (/** @type {Amount} */ a) => machineSize(Math.max(0, a.total - a.used)) + ' available';
+  const cpu = average('cpu', 'Average CPU', 'M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
+    s => (typeof s.cpu === 'number' && s.cores ? { used: s.cpu / 100 * s.cores, total: s.cores } : null), a => machineCount(a.total, 'logical core'));
+  const memory = average('memory', 'Average memory', 'M3 7h18v9H3zM7 10v3M12 10v3M17 10v3M6 16v3M10 16v3M14 16v3M18 16v3', s => bytes(s.memory), available);
+  const disk = average('disk', 'Average disk', 'M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0zM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0', s => bytes(s.disk), available);
+  const minutes = Math.max(0, ...cpu.counted.map(m => m.snapshot ? m.snapshot.history.length : 0));
+  const history = Array.from({ length: minutes }, (_v, i) => {
+    let used = 0, cores = 0;
+    for (const { snapshot: s } of cpu.counted) {
+      const v = s && s.history[i];
+      if (s && v != null) { used += v * s.cores; cores += s.cores; }
+    }
+    return cores ? used / cores : null;
+  });
+  let running = 0, total = 0, hosts = 0;
+  for (const m of machines) {
+    const t = m.snapshot && m.snapshot.threads;
+    if (!t || typeof t !== 'object') continue;
+    hosts++;
+    total += t.total;
+    if (live.includes(m)) running += t.running;
+  }
+  return [
+    {
+      key: 'online', label: 'Machines online', icon: 'M4 4h16v6H4zM4 14h16v6H4zM8 7v.1M8 17v.1', value: String(up), of: String(rows.length),
+      note: down + ' offline' + (up + down < rows.length ? ' · ' + (rows.length - up - down) + ' checking' : ''),
+      ticks: rows.map(r => ({ name: r.name, status: r.status, tone: r.tone })),
+    },
+    {
+      key: 'threads', label: 'T3 Code threads', icon: 'M7 8v8M7 8a2 2 0 100-4 2 2 0 000 4M7 20a2 2 0 100-4 2 2 0 000 4M17 8a2 2 0 100-4 2 2 0 000 4M17 8c0 5-10 3-10 8',
+      value: hosts ? running.toLocaleString('en-US') : '–', of: hosts ? total.toLocaleString('en-US') : '',
+      note: hosts ? 'Running / total · ' + machineCount(hosts, 'host') : 'No current reading',
+    },
+    { ...cpu.tile, history }, memory.tile, disk.tile,
+  ];
+}
+
+/**
  * Everything the page says.
  * @param {Machine[]} machines
  * @returns {MachinesView}
@@ -210,8 +304,6 @@ export function machinesView(machines) {
   /** @param {Machine} m */
   const isUp = m => m.state !== 'down' && m.state !== 'checking';
   const live = machines.filter(m => m.state === 'ok' && m.snapshot && m.snapshot.ageSeconds <= MACHINE_STALE_SECONDS);
-  let running = 0;
-  for (const m of live) if (m.snapshot && typeof m.snapshot.threads === 'object') running += m.snapshot.threads.running;
   /** @type {string[]} */
   const alerts = [];
   for (const m of machines) if (m.state === 'down') alerts.push(m.name + ' is down.' + (m.seenSeconds == null ? '' : ' Last seen ' + machineAge(m.seenSeconds) + ' ago.'));
@@ -240,8 +332,7 @@ export function machinesView(machines) {
     };
   }).filter(g => g.rows.length || g.empty);
   return {
-    summary: machines.filter(isUp).length + ' of ' + machineCount(machines.length, 'machine') + ' up. ' + machineCount(running, 'T3 thread') + ' running.',
-    alerts, groups,
+    tiles: machineTiles(machines), alerts, groups,
   };
 }
 
@@ -261,6 +352,38 @@ export function machineLine(values, height, max) {
     pen = true;
   });
   return d;
+}
+
+/**
+ * Draw the figures for all machines together.
+ * @param {any} root
+ * @param {MachineTile[]} tiles
+ * @param {{ el: (tag: string, cls?: string, text?: string) => any, svg: (tag: string, attrs: Record<string, any>, parent?: any) => any }} make
+ */
+export function drawMachineTiles(root, tiles, make) {
+  const { el, svg } = make;
+  root.textContent = '';
+  tiles.forEach(t => {
+    const tile = root.appendChild(el('div', 'mtile ' + t.key));
+    const head = tile.appendChild(el('div', 'mtlabel'));
+    svg('path', { d: t.icon }, svg('svg', { viewBox: '0 0 24 24', class: 'micon', 'aria-hidden': 'true' }, head));
+    head.appendChild(el('span', '', t.label));
+    const line = tile.appendChild(el('div', 'mtline'));
+    const value = line.appendChild(el('div', 'mtvalue', t.value));
+    if (t.of) value.appendChild(el('span', '', ' / ' + t.of));
+    if (t.ticks) {
+      const ticks = line.appendChild(el('div', 'mticks'));
+      ticks.setAttribute('aria-hidden', 'true');
+      t.ticks.forEach(m => { ticks.appendChild(el('i', m.tone)).title = m.name + ': ' + m.status; });
+    } else if (t.history && t.history.some(v => v != null)) {
+      const s = svg('svg', { viewBox: '0 0 100 28', preserveAspectRatio: 'none', class: 'mspark', 'aria-hidden': 'true' }, line);
+      svg('path', { d: machineLine(t.history, 28, Math.max(20, ...t.history.map(v => v || 0))) }, s);
+    } else if (t.percent != null) {
+      const bar = line.appendChild(el('div', 'mbar' + (t.percent >= 90 ? ' bad' : t.percent >= 80 ? ' warn' : '')));
+      bar.appendChild(el('i')).style.width = t.percent + '%';
+    }
+    tile.appendChild(el('div', 'msmall', t.note));
+  });
 }
 
 /**
@@ -363,13 +486,22 @@ export function drawMachines(root, view, memory, make) {
 }
 
 export const MACHINE_HELPERS = [
-  machineCount, machineAge, machineUptime, machinePercent, machineAmount, machineReason, machineRow, containerRows, machinesView, machineLine, drawMachines,
+  machineCount, machineAge, machineUptime, machinePercent, machineAmount, machineSize, machineReason, machineRow, containerRows, machineTiles, machinesView, machineLine, drawMachineTiles, drawMachines,
 ].map(fn => fn.toString()).join('\n\n');
 
 export const MACHINES_STYLE = `
   #page-machines { container-type:inline-size; }
   #page-machines button { font:inherit; color:inherit; }
   .msum { margin:0 0 16px; color:var(--dim); }
+  .mtiles { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:12px; margin-bottom:16px; overflow:hidden; }
+  .mtile { grid-column:span 2; background:var(--panel); padding:14px; min-width:0; } .mtile.online,.mtile.threads { grid-column:span 3; }
+  .mtlabel { display:flex; gap:7px; align-items:center; font-size:13px; font-weight:600; } .mtlabel .micon { color:var(--accent); }
+  .mtile.online .micon { color:var(--ok); } .mtile.threads .micon { color:var(--backend); }
+  .mtline { display:flex; align-items:center; justify-content:space-between; gap:12px; height:38px; margin:4px 0 2px; }
+  .mtvalue { font-size:27px; font-weight:700; line-height:1; white-space:nowrap; } .mtvalue span { font-size:17px; font-weight:500; color:var(--faint); }
+  .mtline > .mspark,.mtline > .mbar,.mticks { flex:0 1 110px; min-width:0; margin:0; } .mtline > .mspark { height:28px; } .mtline > .mbar { height:6px; border-radius:3px; }
+  .mticks { display:flex; justify-content:flex-end; gap:2px; height:26px; overflow:hidden; } .mticks i { flex:0 1 4px; min-width:1px; border-radius:1px; background:var(--faint); }
+  .mticks .up { background:var(--ok); } .mticks .down { background:var(--bad); height:50%; align-self:flex-end; } .mticks .warn { background:var(--warn); }
   .malert { display:flex; gap:10px; align-items:flex-start; border:1px solid var(--line); background:var(--panel); border-radius:10px; padding:10px 14px; margin-bottom:16px; }
   .malert span { overflow-wrap:anywhere; min-width:0; }
   .micon,.mchev { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; flex:none; width:18px; height:18px; }
@@ -407,6 +539,7 @@ export const MACHINES_STYLE = `
   .mfacts { margin:0; display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 14px; font-size:13px; align-content:start; } .mfacts dt { color:var(--faint); } .mfacts dd { margin:0; overflow-wrap:anywhere; }
   .mempty { padding:13px 14px; border-top:1px solid var(--line); color:var(--dim); font-size:13px; }
   .mfoot { color:var(--faint); font-size:12px; margin:14px 0 0; } .mfoot .btn { margin-left:8px; }
+  @container (min-width:900px) { .mtiles { grid-template-columns:repeat(5,minmax(0,1fr)); } .mtiles .mtile { grid-column:auto; } }
   @container (min-width:900px) { .mrow,.mcols { grid-template-columns:minmax(0,1fr) 140px 120px 84px 84px 74px 72px 90px 16px; gap:18px; } }
   @container (max-width:660px) {
     .mcols { display:none; } .mlabel { display:block; font-size:12px; color:var(--faint); }
@@ -414,12 +547,14 @@ export const MACHINES_STYLE = `
     .mwho { grid-column:1 / 3; } .mmore { grid-column:3; grid-row:1; justify-self:end; padding:8px 0 15px 24px; }
     .mcountcell { text-align:left; } .mdetail { grid-template-columns:minmax(0,1fr); }
   }
+  @container (max-width:520px) { .mtiles { grid-template-columns:repeat(2,minmax(0,1fr)); } .mtiles .mtile { grid-column:auto; } .mtiles .online { grid-column:span 2; } }
   @media (prefers-reduced-motion:reduce) { .mchev { transition:none; } }
 `;
 
 export const MACHINES_MARKUP = `
     <section id="page-machines" style="display:none">
       <p id="machSum" class="msum"></p>
+      <div id="machTiles" class="mtiles" style="display:none"></div>
       <div id="machSetup" class="msetup" style="display:none">
         <h2>Watch this machine</h2>
         <p>TeamRouter can read this computer's CPU, RAM, disk, temperature and uptime every 10 seconds, and count its T3 Code threads. It only reads. Linked machines are turned on from their own dashboards.</p>
@@ -457,7 +592,10 @@ export const MACHINES_SCRIPT = `
     var list = mach.data ? mach.data.machines : [];
     var view = machinesView(list);
     var self = list.filter(function (m) { return m.self; })[0];
-    byId('machSum').textContent = mach.problem || (mach.data ? view.summary : 'Reading the machines…');
+    byId('machSum').textContent = mach.problem || (mach.data ? '' : 'Reading the machines…');
+    byId('machSum').style.display = byId('machSum').textContent ? '' : 'none';
+    byId('machTiles').style.display = mach.data ? '' : 'none';
+    drawMachineTiles(byId('machTiles'), view.tiles, { el: el, svg: svgEl });
     byId('machSetup').style.display = self && self.state === 'off' ? '' : 'none';
     byId('machFoot').style.display = mach.data ? '' : 'none';
     byId('machOff').style.display = self && self.state !== 'off' ? '' : 'none';
@@ -466,7 +604,7 @@ export const MACHINES_SCRIPT = `
     byId('machAlertText').textContent = displayText(view.alerts.join(' '));
     // The button in use is rebuilt with the rest: put the keyboard back on it.
     var focused = document.activeElement && document.activeElement.id;
-    drawMachines(byId('machList'), mach.data ? view : { summary: '', alerts: [], groups: [] }, mach.memory, { el: el, svg: svgEl });
+    drawMachines(byId('machList'), mach.data ? view : { tiles: [], alerts: [], groups: [] }, mach.memory, { el: el, svg: svgEl });
     if (focused && /^m[gr]-/.test(focused) && byId(focused)) byId(focused).focus({ preventScroll: true });
   }
 

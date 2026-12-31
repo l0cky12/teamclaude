@@ -6,6 +6,22 @@ It is off until you turn it on, once per machine: open that machine's dashboard,
 
 A machine appears when it runs TeamClaude, has monitoring on, and is a [linked instance](usage.md#linked-instances) of the dashboard you have open. A computer without TeamClaude cannot be shown.
 
+## All machines together
+
+The figures at the top of the page cover every machine listed.
+
+| Figure | Meaning |
+|---|---|
+| Machines online | Machines that answer, of all listed. There is one mark per machine: green is up, amber is stale, short red is down and gray has not answered yet. Point at a mark to see the name |
+| T3 Code threads | Threads running now, of all threads |
+| Average CPU | Busy cores as a share of all cores. A machine with 64 cores counts 16 times as much as one with 4. The line covers the last hour |
+| Average memory | Memory used on all machines, as a share of all their memory |
+| Average disk | The same for disks. Each machine adds the one file system its row shows |
+
+Only current readings count. A machine that is down or stale is left out of the averages. When a machine is online but has no current reading to add, the figure says how many do, such as "3 of 4 online".
+
+A virtual machine or LXC container uses its host's CPU, memory and disk. To count them once, set [`runsOn`](#settings) on the guest to the host's name as this page lists it. The guest is then left out of an average that already has its host. Without `runsOn`, both are counted.
+
 ## What each reading means
 
 Readings are taken every 10 seconds. Threads and containers are read every 30 seconds. The history lives in memory: it covers the last hour and starts over when the proxy restarts.
@@ -36,7 +52,7 @@ These go under `machines` in the config file.
 |---|---|
 | `enabled` | Take readings on this machine, and ask each linked instance for its own once a minute, so "last seen" is right (default `false`) |
 | `kind` | Which group it is in, when the guess is wrong: `linux`, `windows`, `macos`, `vm` or `lxc` |
-| `runsOn` | The name of the machine this one runs on, shown in its details |
+| `runsOn` | The name of the machine this one runs on, shown in its details. When that machine is listed too, this one is not added to the [averages](#all-machines-together) again |
 | `diskPath` | A path on the file system to show. In a container the default is the one the config file is on |
 | `docker` | List this machine's Docker containers: `true` for the usual socket, or the path of one (default off; read the warning below) |
 | `t3Home` | T3 Code's folder (default `~/.t3`) |
