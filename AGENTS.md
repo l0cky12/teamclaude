@@ -63,6 +63,11 @@ NixOS and Home Manager modules (`flake.nix`, `nix/`), and
   - Machines page: `machine-readings`, `machine-monitor`, `machine-docker`,
     `machine-threads` (and its worker), `machine-fleet`, `machine-page`,
     `join` (`teamclaude join`).
+  - Traces (`teamclaude traces`, its own processes): `trace-format` (the types
+    and wire form), `trace-apps` with one adapter per app (`trace-claude`,
+    `trace-codex`, `trace-grok`), `trace-t3`, `trace-redact`,
+    `trace-collector`, `trace-net`, `trace-hub`, `trace-store`,
+    `trace-export`, `trace-service`, `trace-cli`.
   - Infrastructure: `config` (`withConfigLock`, `atomicConfigUpdate`),
     `crash-log`, `event-loop-monitor`, `safe-text`, `updater`, `service`,
     `alias`, `claude-env`, `brand`, `types` (shared JSDoc typedefs only).
@@ -117,6 +122,7 @@ The README and `docs/` have the full details. In brief:
 - The Codex pool and Codex reset credits.
 - Banked Claude usage-limit resets (`autoRedeemResets`).
 - Third-party backends, callback.net token sync, and client keys.
+- Trace collection from session files to a hub of one's own ([docs/traces.md](docs/traces.md)).
 - Request logging, self-update, `alias`, and `service`.
 
 ## Commands
