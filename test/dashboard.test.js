@@ -3112,11 +3112,11 @@ test('a stored dark choice survives a reload', () => {
   assert.equal(reloaded.byId('theme').textContent, 'Theme: dark');
 });
 
-// The sidebar has six groups; the eleven old pages are tabs inside them and
+// The sidebar has seven groups; the old pages are tabs inside them and
 // keep their fragments, so a bookmark from before still opens the same page.
 const OLD_PAGES = {
   overview: 'Overview', quota: 'Accounts', accounts: 'Accounts', sessions: 'Accounts', clients: 'Settings',
-  insights: 'Usage & Cost', openrouter: 'Usage & Cost', logs: 'Diagnostics', problems: 'Diagnostics', settings: 'Settings', routing: 'Routing',
+  insights: 'Usage & Cost', openrouter: 'Usage & Cost', logs: 'Diagnostics', problems: 'Diagnostics', settings: 'Settings', routing: 'Routing', machines: 'Machines',
 };
 const shownPages = page => Object.keys(OLD_PAGES).filter(k => page.byId('page-' + k).style.display === '');
 
@@ -3126,7 +3126,7 @@ test('every old page fragment opens that page, inside its group', () => {
     assert.deepEqual(shownPages(page), [key], `#${key}`);
     assert.equal(page.byId('pageTitle').textContent, group, `#${key} is in ${group}`);
     assert.equal(page.byId('menuLabel').textContent, group, 'the phone top bar names it too');
-    assert.equal(page.byId('pageTabs').style.display, ['overview', 'routing'].includes(key) ? 'none' : '', 'single pages have no tabs');
+    assert.equal(page.byId('pageTabs').style.display, ['overview', 'routing', 'machines'].includes(key) ? 'none' : '', 'single pages have no tabs');
   }
   // A group's own key opens its first tab; anything else opens Home.
   assert.deepEqual(shownPages(bootPage({ hash: '#activity' })), ['sessions']);
@@ -3138,7 +3138,7 @@ test('every old page fragment opens that page, inside its group', () => {
 
 test('every group is in the sidebar, and its button goes back to the tab last open in it', () => {
   const page = bootPage({ hash: '#overview' });
-  for (const group of ['Overview', 'Accounts', 'Routing', 'Usage & Cost', 'Diagnostics', 'Settings']) {
+  for (const group of ['Overview', 'Accounts', 'Routing', 'Usage & Cost', 'Machines', 'Diagnostics', 'Settings']) {
     assert.equal(page.built.filter(e => /^navbtn/.test(e.className) && e.textContent === group).length, 1, `one sidebar button for ${group}`);
   }
   page.click('Accounts');

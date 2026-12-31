@@ -21,6 +21,7 @@ import { EVENT_LOG_CAPACITY, displayText } from './event-log.js';
 import { CREDIT_EXPIRY_WINDOW_MS } from './codex-reset-credits.js';
 import { logoDataUrl, logoMarkup } from './logo.js';
 import { ARCHIVO_WOFF2_BASE64 } from './dashboard-font.js';
+import { MACHINES_MARKUP, MACHINES_SCRIPT, MACHINES_STYLE, MACHINE_CONSTS, MACHINE_HELPERS } from './machine-page.js';
 import { resolveSwitchThreshold, resolveFleetThreshold, resolveMaxUsage } from './model.js';
 
 /**
@@ -6623,7 +6624,7 @@ const PAGE = `<!doctype html>
     .agenda { overflow:visible }
     .resetAccount { break-inside:avoid }
   }
-</style>
+${MACHINES_STYLE}</style>
 <script>
 (function () {
   var t = null;
@@ -6913,6 +6914,7 @@ const PAGE = `<!doctype html>
       </div>
     </section>
 
+${MACHINES_MARKUP}
     <section id="page-t3" style="display:none" aria-labelledby="agentTitle">
       <h2 id="agentTitle">What T3 Code can read</h2>
       <p class="guide">These readings cover the whole proxy. TeamRouter cannot identify a T3 Code thread or confirm that T3 Code is connected.</p>
@@ -7091,7 +7093,7 @@ const PAGE = `<!doctype html>
   // rendered on each poll and only shown or hidden, so switching pages never
   // waits on the network and a page left open keeps up with the fleet.
   // The old pages keep their keys, so a bookmark or a link to #quota still
-  // opens what it did; each now sits as a tab inside one of six sidebar groups.
+  // opens what it did; each now sits as a tab inside one of the sidebar groups.
   var PAGES = [
     { key: 'overview', label: 'Home' },
     { key: 'quota', label: 'Limits' },
@@ -7099,6 +7101,7 @@ const PAGE = `<!doctype html>
     { key: 'sessions', label: 'Sessions' },
     { key: 'insights', label: 'Insights' },
     { key: 'openrouter', label: 'OpenRouter' },
+    { key: 'machines', label: 'Machines' },
     { key: 'logs', label: 'Events' },
     { key: 'problems', label: 'Problems' },
     { key: 'settings', label: 'Setup' },
@@ -7113,6 +7116,7 @@ const PAGE = `<!doctype html>
     { key: 'home', label: 'Overview', hint: 'Limits and resets', pages: ['overview'], icon: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z' },
     { key: 'accounts', label: 'Accounts', hint: 'Sign-ins and sessions', pages: ['quota', 'accounts', 'sessions'], icon: 'M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z' },
     { key: 'spend', label: 'Usage & Cost', hint: 'Insights and OpenRouter', pages: ['insights', 'openrouter'], icon: 'M4 20V10M10 20V4M16 20v-7M22 20H2' },
+    { key: 'machines', label: 'Machines', hint: 'Computers and containers', pages: ['machines'], icon: 'M3 4h18v7H3zM3 13h18v7H3zM7 7.5h.1M7 16.5h.1' },
     { key: 'routing', label: 'Routing', hint: 'Pacing and model rules', pages: ['routing'], icon: 'M4 6h16M4 12h16M4 18h10' },
     { key: 'logs', label: 'Diagnostics', hint: 'Events and problems', pages: ['logs', 'problems'], icon: 'M6 3h12v18H6zM9 8h6M9 12h6M9 16h4' },
     { key: 'settings', label: 'Settings', hint: 'Setup, clients and T3 Code', pages: ['settings', 'clients', 't3'], icon: 'M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4' },
@@ -7165,8 +7169,11 @@ const PAGE = `<!doctype html>
   var logsInFlight = false;
 
 ${SHARED_CONSTS}
+${MACHINE_CONSTS}
 
 ${SHARED_HELPERS}
+
+${MACHINE_HELPERS}
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -10491,6 +10498,7 @@ ${SHARED_HELPERS}
       });
   }
 
+${MACHINES_SCRIPT}
   var OPENROUTER_REFRESH_MS = 60 * 1000;
   var orState = { data: null, asked: 0, inFlight: false, error: null, blockedBy: null, replacing: false, removeArmed: 0, gen: 0 };
 
@@ -13580,6 +13588,7 @@ ${SHARED_HELPERS}
           pollInsights(false);
         }
         if (currentPage === 'openrouter') pollOpenRouter(false);
+        if (currentPage === 'machines') pollMachines();
       })
       .catch(function (e) {
         statusUnavailable(peer ? e.message : 'Cannot reach the proxy: ' + e.message);
@@ -13704,6 +13713,7 @@ ${SHARED_HELPERS}
     // A machine still being read when the page was left is asked for again at once.
     if (page.key === 'insights') { renderInsights(); pollInsights(insightsPending(ins.data)); }
     if (page.key === 'openrouter') { renderOpenRouter(); pollOpenRouter(false); }
+    if (page.key === 'machines') { renderMachines(); pollMachines(); }
     if (page.key === 'settings' && lastStatus) { renderLinks(lastStatus); renderSync(lastStatus); loadUpdates(); }
     if (page.key !== 'settings' && updTimer) { clearTimeout(updTimer); updTimer = null; }
     // Read afresh on each visit: teamclaude connect may have changed a file since.

@@ -254,6 +254,7 @@ Step by step: [docs/routing.md](docs/routing.md#request-lifecycle).
 | --- | --- |
 | [Accounts](docs/accounts.md) | Signing in from the CLI or dashboard, API keys, several organisations, Codex accounts, Grok accounts, third-party backends, export/import, account sync (your own machines or callback.net), per-account proxies, signing in over SSH |
 | [Usage](docs/usage.md) | The server and terminal UI, running Claude Code, the web dashboard, linked instances, the MCP endpoint, every command, logging, Docker |
+| [Machines](docs/machines.md) | Watching the computers your instances run on: CPU, RAM, disk, temperature, uptime, containers and T3 Code threads |
 | [Windows](docs/windows.md) | The Windows installer and portable exe: install or unpack, first run, starting at sign-in, stopping, files, updates, uninstall |
 | [VS Code](docs/vscode.md) | The Claude Code extension for VS Code through the proxy: settings, a check, updates |
 | [Routing](docs/routing.md) | How accounts are chosen, the distribution modes, model routes, pinning, the prompt cache |

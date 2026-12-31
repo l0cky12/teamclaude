@@ -60,6 +60,8 @@ NixOS and Home Manager modules (`flake.nix`, `nix/`), and
   - UI and control: `status-renderer`, `dashboard`, `mcp`, `mcp-tools`,
     `config-ops`, `client-usage`, `usage-import`, `session-titles`, `terminal-title`,
     `early-log`, `event-log` (the dashboard's Logs page).
+  - Machines page: `machine-readings`, `machine-monitor`, `machine-docker`,
+    `machine-threads` (and its worker), `machine-fleet`, `machine-page`.
   - Infrastructure: `config` (`withConfigLock`, `atomicConfigUpdate`),
     `crash-log`, `event-loop-monitor`, `safe-text`, `updater`, `service`,
     `alias`, `claude-env`, `brand`, `types` (shared JSDoc typedefs only).

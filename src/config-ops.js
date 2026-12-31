@@ -858,6 +858,8 @@ export function changeDashboardSetting(config, body) {
     (config.proxy ??= {}).mcp = body.value;
   } else if (body?.setting === 'pacing' && typeof body.value === 'boolean') {
     config.stormRamp = { ...config.stormRamp, enabled: body.value };
+  } else if (body?.setting === 'machines' && typeof body.value === 'boolean') {
+    config.machines = { ...config.machines, enabled: body.value };
   } else if (body?.setting === 'removeRule' && typeof body.name === 'string' && body.name.trim()) {
     removeRoute(config, body.name);
   } else if (body?.setting === 'rule' && typeof body.name === 'string' && Array.isArray(body.accounts)) {
