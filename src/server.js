@@ -1642,6 +1642,20 @@ export function createProxyServer(accountManager, config, hooks = {}, sx = null,
         return;
       }
 
+      // The Machines page: this computer's own readings, which is what a linked
+      // instance asks for, and every machine's together. Operator only: they
+      // name the machines and containers of the person running this.
+      if (req.method === 'GET' && (req.url === '/teamclaude/machine' || req.url === '/teamclaude/machines')) {
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        if (req.tcClient) {
+          res.writeHead(403).end(JSON.stringify({ ok: false, error: 'a client key cannot read the machines' }));
+          return;
+        }
+        res.end(JSON.stringify(req.url === '/teamclaude/machine' ? hooks.machines?.snapshot() ?? { enabled: false } : { machines: await hooks.machines?.list() ?? [] }));
+        return;
+      }
+
       // Tier-weighted fleet quota for lightweight consumers such as a shell or
       // Claude Code status line. Unlike /teamclaude/status this omits routing,
       // usage counters and server diagnostics, and never reaches upstream.

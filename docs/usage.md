@@ -670,6 +670,10 @@ A card's controls are **Switch to**, **Reset usage** for a Codex account holding
 
 When an account has been renamed away from its email (`work`, `account-1`), its card shows the email it signed in with, from `email` on each `/teamclaude/status` account entry. An account named by its email does not repeat it. The email is stored at sign-in. A Claude account added before emails were kept shows none (`null` in the status) until its profile is read again: its **Refresh quota** button on the Quota page, or a [quota probe](quota.md#quota-probe) cycle when that is on, reads it once at no quota cost and keeps it in the state file. Signing the account in again stores it in the config. `teamclaude accounts` also saves it, but that command renames every Claude account to its email, so it is not the way to keep a custom name.
 
+### Machines page
+
+The Machines page shows the computers your linked instances run on, with their CPU, RAM, disk, temperature, uptime and T3 Code threads. It is off until you turn it on. See [Machines](machines.md).
+
 ### OpenRouter
 
 The OpenRouter page shows your [OpenRouter](https://openrouter.ai) account: what is left on it, and what the last 30 days went on. It reads the account with a management key that you paste on the page. A read-only management key is enough. Create one at [openrouter.ai/settings/management-keys](https://openrouter.ai/settings/management-keys). An ordinary inference key cannot read these figures, and the page says so if you paste one. **Save key** writes the key to `openRouter.managementKey` in the config file (see [Configuration](configuration.md)). The key is sent only to openrouter.ai and is never shown again.

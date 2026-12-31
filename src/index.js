@@ -93,6 +93,8 @@ import { accountSyncMode, createSyncTransport, peerStoreApi, storeLabel, INSTANC
 import { createSyncStore } from './sync-store.js';
 import { ClusterMonitor } from './sync-cluster.js';
 import { configuredPeers, instanceName } from './peers.js';
+import { MachineFleet } from './machine-fleet.js';
+import { MachineMonitor } from './machine-monitor.js';
 import { readPeerUsage } from './usage-share.js';
 import { accountLimitReached, assertAccountLimit, admitUnderCap, AccountLimitError } from './account-limit.js';
 import { collectExportAccounts, createBundle, openBundle, isEncryptedBundle, checkBundle, mergeImportedAccounts, changedSinceExport, writePrivateFile, TransferError } from './account-transfer.js';
@@ -756,6 +758,8 @@ async function serverCommand() {
 
   // Opt-in background quota probe (config.quotaProbeSeconds, default 0 = off).
   let prober = null;
+  const machineMonitor = new MachineMonitor(config);
+  const machineFleet = new MachineFleet(config, machineMonitor);
   // The prepaid-credit cost-report reader: reads only accounts that carry
   // `credit.adminKey`, and nothing at all when none does.
   /** @type {CreditMonitor|null} */
@@ -941,6 +945,11 @@ async function serverCommand() {
     else config.instanceName = diskConfig.instanceName;
     if (diskConfig.openRouter === undefined) delete config.openRouter;
     else config.openRouter = diskConfig.openRouter;
+    // Read off this object at each reading; sync starts or stops the timers.
+    if (diskConfig.machines === undefined) delete config.machines;
+    else config.machines = diskConfig.machines;
+    machineMonitor.sync();
+    machineFleet.sync();
     // And the address it offers for itself when linked from another machine.
     if (diskConfig.instanceAddress === undefined) delete config.instanceAddress;
     else config.instanceAddress = diskConfig.instanceAddress;
@@ -1537,6 +1546,10 @@ async function serverCommand() {
     peerReadingsFn: () => readPeerUsage(configuredPeers(config)),
     config,
   });
+  // The Machines page (nothing runs unless machines.enabled is set).
+  hooks.machines = { snapshot: () => machineMonitor.snapshot(), list: () => machineFleet.list() };
+  machineMonitor.sync();
+  machineFleet.sync();
   hooks.sharedUsageReadings = () => prober?.sharedReadings() ?? [];
   // The web dashboard's one-shot probe button uses the same zero-spend action
   // as the TUI's `p` key. Assigned after construction because the hook object
@@ -1623,6 +1636,8 @@ async function serverCommand() {
     stopTitle();
     if (!tui) console.log('\n[TeamClaude] Shutting down...');
     prober?.stop();
+    machineMonitor.stop();
+    machineFleet.stop();
     creditMonitor?.stop();
     warmer?.stop();
     credentialSync.stop();
