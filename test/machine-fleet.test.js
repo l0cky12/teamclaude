@@ -301,3 +301,10 @@ test('both routes need the proxy key, and two linked proxies see each other', as
     for (const s of open) { s.closeAllConnections(); s.close(); }
   }
 });
+
+test('the page offers the one command that adds a machine, and holds no link until asked', () => {
+  const html = renderDashboardHtml();
+  assert.match(html, /id="machAdd"[^>]*>Add a machine</);
+  assert.ok(html.includes('npm install -g --prefix ~/.local github:l0cky12/teamclaude && ~/.local/bin/teamclaude join'));
+  assert.match(html, /id="machAddBox"[^>]*><\/div>/);
+});

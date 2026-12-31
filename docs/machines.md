@@ -6,6 +6,39 @@ It is off until you turn it on, once per machine: open that machine's dashboard,
 
 A machine appears when it runs TeamClaude, has monitoring on, and is a [linked instance](usage.md#linked-instances) of the dashboard you have open. A computer without TeamClaude cannot be shown.
 
+## Add a machine
+
+1. On the dashboard that should show it, open **Machines** and press **Add a machine**.
+2. On the new machine, run the first line it gives you:
+
+   ```sh
+   npm install -g --prefix ~/.local github:l0cky12/teamclaude && ~/.local/bin/teamclaude join
+   ```
+
+3. Paste the link when it asks. Nothing is shown as you paste. The link holds the other proxy's key, so keep it private. It is not accepted on the command line, where your shell history would keep it.
+
+The new machine needs Node 20 or newer, npm, git, and a network path to the other one, such as Tailscale. No root is needed.
+
+`teamclaude join` checks the link first and changes nothing if it is wrong. Then, on the new machine, it:
+
+- turns monitoring on
+- sets `proxy.host` to `0.0.0.0` if the proxy listened only on its own machine. Callers from other machines need its key
+- sets `autoUpdate` to `false` if it is not set, because the npm release may not have this page
+- installs the [service](usage.md#command-reference) and starts it, on Linux and macOS
+
+Last, it has the other dashboard list this machine, and checks that it can read it. It needs no accounts of its own. The link goes one way: the new machine does not keep the other one's key. To see each machine from the other, [link them both ways](usage.md#linked-instances) instead.
+
+| Option | Meaning |
+|---|---|
+| `--name <name>` | What the page calls it (default: its host name) |
+| `--address <url>` | Where the other machine reaches it, such as `http://100.64.0.2:3456` (default: its Tailscale address, then its LAN one) |
+
+Run the same line again to update that machine. If a proxy already runs there another way, such as in Docker, `join` uses it and installs no service.
+
+**On Windows** there is no service: run `npm install -g github:l0cky12/teamclaude`, then `teamclaude join`. It saves the settings and asks you to start the proxy with `teamclaude server` and run it again.
+
+To take a machine off the page, press **Remove** next to it under **Settings**, **Linked instances**.
+
 ## All machines together
 
 The figures at the top of the page cover every machine listed.

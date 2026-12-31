@@ -61,7 +61,8 @@ NixOS and Home Manager modules (`flake.nix`, `nix/`), and
     `config-ops`, `client-usage`, `usage-import`, `session-titles`, `terminal-title`,
     `early-log`, `event-log` (the dashboard's Logs page).
   - Machines page: `machine-readings`, `machine-monitor`, `machine-docker`,
-    `machine-threads` (and its worker), `machine-fleet`, `machine-page`.
+    `machine-threads` (and its worker), `machine-fleet`, `machine-page`,
+    `join` (`teamclaude join`).
   - Infrastructure: `config` (`withConfigLock`, `atomicConfigUpdate`),
     `crash-log`, `event-loop-monitor`, `safe-text`, `updater`, `service`,
     `alias`, `claude-env`, `brand`, `types` (shared JSDoc typedefs only).

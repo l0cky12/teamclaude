@@ -489,8 +489,15 @@ export const MACHINE_HELPERS = [
   machineCount, machineAge, machineUptime, machinePercent, machineAmount, machineSize, machineReason, machineRow, containerRows, machineTiles, machinesView, machineLine, drawMachineTiles, drawMachines,
 ].map(fn => fn.toString()).join('\n\n');
 
+/** Installs this build, or updates it, for the user who runs it: no root, whoever owns the machine's Node. */
+const JOIN_COMMAND = 'npm install -g --prefix ~/.local github:l0cky12/teamclaude && ~/.local/bin/teamclaude join';
+
 export const MACHINES_STYLE = `
   #page-machines { container-type:inline-size; }
+  .mtop { display:flex; justify-content:flex-end; margin-bottom:12px; }
+  .msetup .line { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:6px 0 14px; }
+  .msetup .line input { flex:1 1 220px; min-width:0; font:12px var(--mono); padding:7px 8px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
+  .msetup .lbl { font-weight:600; }
   #page-machines button { font:inherit; color:inherit; }
   .msum { margin:0 0 16px; color:var(--dim); }
   .mtiles { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:12px; margin-bottom:16px; overflow:hidden; }
@@ -553,6 +560,8 @@ export const MACHINES_STYLE = `
 
 export const MACHINES_MARKUP = `
     <section id="page-machines" style="display:none">
+      <div class="mtop"><button id="machAdd" class="btn" type="button" aria-expanded="false" aria-controls="machAddBox">Add a machine</button></div>
+      <div id="machAddBox" class="msetup" style="display:none"></div>
       <p id="machSum" class="msum"></p>
       <div id="machTiles" class="mtiles" style="display:none"></div>
       <div id="machSetup" class="msetup" style="display:none">
@@ -617,6 +626,41 @@ export const MACHINES_SCRIPT = `
       .catch(function (e) { note('error', 'Could not change monitoring: ' + e.message); })
       .finally(function () { mach.saving = false; pollMachines(); });
   }
+
+  // Add a machine: the command to run there and the link it asks for. The link
+  // holds this proxy's key, so it is read when asked for, shown masked, and
+  // gone from the page when the box closes.
+  function closeAddMachine() {
+    byId('machAddBox').textContent = '';
+    byId('machAddBox').style.display = 'none';
+    byId('machAdd').setAttribute('aria-expanded', 'false');
+    byId('machAdd').textContent = 'Add a machine';
+  }
+  function openAddMachine() {
+    var btn = byId('machAdd'), box = byId('machAddBox'), from = peer;
+    btn.disabled = true;
+    var headers = { 'x-api-key': localStorage.getItem(KEY) || '' };
+    Promise.all([
+      fetch(at('/teamclaude/peer-links'), { headers: headers }).then(function (res) { if (!res.ok) throw new Error('status ' + res.status); return res.json(); }),
+      postPeerLink('key', {}),
+    ]).then(function (got) {
+      if (!got[1] || from !== peer) return;
+      if (!got[1].ok) throw new Error(got[1].error || 'no proxy key');
+      var address = linkSelfOptions(got[0].self, pageOrigin())[0];
+      if (!address) throw new Error('this proxy has no address another machine can reach. Set Instance address on the Settings page');
+      box.textContent = '';
+      box.appendChild(el('h2', '', 'Add a machine'));
+      box.appendChild(el('p', '', 'On the new machine you need Node 20 or newer, npm, git, and a network path to this one, such as Tailscale.'));
+      snippet(box, '1. Run this there', ${JSON.stringify(JOIN_COMMAND)}, 0);
+      snippet(box, '2. Paste this link when it asks. Keep it private: it holds the key of this proxy', instanceLink(address, got[1].key), 0, instanceLink(address, 'masked'));
+      box.appendChild(el('p', '', 'The machine appears here within a minute. Run the same command again to update it.'));
+      box.style.display = '';
+      btn.setAttribute('aria-expanded', 'true');
+      btn.textContent = 'Close';
+    }).catch(function (e) { note('error', 'Could not prepare the link: ' + e.message + '.'); })
+      .finally(function () { btn.disabled = false; });
+  }
+  byId('machAdd').addEventListener('click', function () { if (byId('machAddBox').style.display === 'none') openAddMachine(); else closeAddMachine(); });
   byId('machOn').addEventListener('click', function () { setMachines(true); });
   byId('machOff').addEventListener('click', function () { setMachines(false); });
 `;
