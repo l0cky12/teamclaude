@@ -7,7 +7,7 @@ import { AccountManager } from '../src/account-manager.js';
 import { changeDashboardSetting } from '../src/config-ops.js';
 import { renderDashboardHtml } from '../src/dashboard.js';
 import { MachineFleet, askMachine, cleanSnapshot, pathTo } from '../src/machine-fleet.js';
-import { containerRows, machineAge, machineAmount, machineLine, machinePercent, machineRow, machinesView, machineUptime } from '../src/machine-page.js';
+import { containerRows, machineAge, machineAmount, machineLine, machinePercent, machineRow, machinesView, machineTiles, machineUptime } from '../src/machine-page.js';
 import { createProxyServer } from '../src/server.js';
 import { setUpstreamProxy, resolveUpstreamProxy, resetUpstreamProxy } from '../src/upstream-proxy.js';
 
@@ -174,13 +174,12 @@ test('down, stale, off, outdated and refused are said differently', () => {
   assert.deepEqual([down.cpu.text, down.memory.text, down.running, down.total, down.history.length], ['–', '25%', '–', '1,200', 0], 'its last RAM stays, its CPU does not');
 });
 
-test('the summary and the alerts leave out what is not current', () => {
+test('the alerts and the groups leave out what is not current', () => {
   const v = machinesView([
     machine({ self: true }),
     machine({ name: 'off', state: 'down', seenSeconds: 7200 }),
     machine({ name: 'full', snapshot: snapshot({ kind: 'windows', disk: { used: 919, total: 1000 }, threads: 'none' }) }),
   ]);
-  assert.equal(v.summary, '2 of 3 machines up. 2 T3 threads running.', 'the one that is down has none running');
   assert.deepEqual(v.alerts, ['off is down. Last seen 2 hours ago.', 'full’s disk is 92% full.']);
   const g = Object.fromEntries(v.groups.map(x => [x.key, x]));
   assert.deepEqual([g.linux.count, g.linux.threads], ['1 / 2 up', '2 / 2,400 threads']);
@@ -188,6 +187,50 @@ test('the summary and the alerts leave out what is not current', () => {
   assert.equal(g.unknown, undefined);
   assert.equal(machinesView([machine({ state: 'down', snapshot: null })]).groups.at(-1)?.key, 'unknown', 'one never seen has a place too');
   assert.equal(machinesView(new Array(9).fill(machine({ state: 'down' }))).alerts.at(-1), 'And 5 more.');
+});
+
+const GIB = 1024 ** 3;
+const tilesOf = (/** @type {any[]} */ machines) => Object.fromEntries(machineTiles(machines).map(t => [t.key, t]));
+
+test('the averages weigh each machine by its cores and bytes', () => {
+  const t = tilesOf([
+    machine({ name: 'big', snapshot: snapshot({ cores: 30, cpu: 10, history: [null, 10], memory: { used: 10 * GIB, total: 90 * GIB }, disk: { used: 0, total: 1500 * GIB } }) }),
+    machine({ name: 'small', snapshot: snapshot({ cores: 10, cpu: 90, history: [null, 90], memory: { used: 10 * GIB, total: 10 * GIB }, disk: { used: 500 * GIB, total: 500 * GIB } }) }),
+  ]);
+  // The plain means of the percentages would be 50%, 55.6% and 50%.
+  assert.deepEqual([t.cpu.value, t.cpu.note], ['30.0%', '40 logical cores']);
+  assert.deepEqual([t.memory.value, t.memory.note], ['20.0%', '80.0 GiB available']);
+  assert.deepEqual([t.disk.value, t.disk.note], ['25.0%', '1.5 TiB available']);
+  assert.deepEqual(t.cpu.history, [null, 30]);
+});
+
+test('the averages count only current readings, and say how many machines gave one', () => {
+  const busy = { cpu: 100, memory: { used: 1, total: 1 }, disk: { used: 1, total: 1 } };
+  const t = tilesOf([
+    machine({ name: 'a' }),
+    machine({ name: 'gone', state: 'down', snapshot: snapshot(busy) }),
+    machine({ name: 'late', snapshot: snapshot({ ...busy, ageSeconds: 61 }) }),
+    machine({ name: 'blind', snapshot: snapshot({ cpu: 'host-mounts', cores: 0, memory: 'host-mounts' }) }),
+    machine({ name: 'new', state: 'checking', snapshot: null }),
+  ]);
+  assert.deepEqual([t.online.value, t.online.of, t.online.note], ['3', '5', '1 offline · 1 checking']);
+  assert.deepEqual(t.online.ticks?.map(m => [m.name, m.tone]), [['a', 'up'], ['gone', 'down'], ['late', 'warn'], ['blind', 'up'], ['new', 'idle']]);
+  assert.deepEqual([t.cpu.value, t.cpu.note], ['12.3%', '8 logical cores · 1 of 3 online']);
+  assert.deepEqual([t.memory.value, t.memory.note], ['25.0%', '12.0 GiB available · 1 of 3 online']);
+  assert.deepEqual([t.disk.value, t.disk.note], ['50.0%', '100.0 GiB available · 2 of 3 online']);
+  assert.deepEqual([t.threads.value, t.threads.of, t.threads.note], ['4', '4,800', 'Running / total · 4 hosts']);
+  const none = tilesOf([machine({ state: 'off', snapshot: null })]);
+  assert.deepEqual([none.online.value, none.threads.value, none.cpu.value, none.cpu.note, none.memory.percent], ['1', '–', '–', 'No current reading', undefined], 'nothing read is not 0%');
+});
+
+test('a guest is counted once: in its host when that is read, else by itself', () => {
+  const guest = machine({ name: 'ct', snapshot: snapshot({ kind: 'lxc', runsOn: ' Desk ', cores: 4, cpu: 100 }) });
+  const nested = machine({ name: 'inner', snapshot: snapshot({ kind: 'lxc', runsOn: 'ct', cores: 2, cpu: 100 }) });
+  assert.deepEqual([tilesOf([machine(), guest, nested]).cpu.value, tilesOf([machine(), guest, nested]).cpu.note], ['12.3%', '8 logical cores']);
+  assert.equal(tilesOf([machine({ state: 'down' }), guest]).cpu.note, '4 logical cores');
+  const t = tilesOf([machine({ snapshot: snapshot({ cpu: 'failed' }) }), guest]);
+  assert.deepEqual([t.cpu.note, t.memory.note], ['4 logical cores · 1 of 2 online', '12.0 GiB available'], 'each figure on its own');
+  assert.equal(tilesOf([machine({ snapshot: snapshot({ runsOn: 'desk' }) })]).cpu.note, '8 logical cores', 'naming itself hides nothing');
 });
 
 test('containers name their machine, are folded away, and stopped ones come last', () => {
