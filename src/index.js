@@ -3479,8 +3479,13 @@ async function connectCommand(action) {
 // systemd does not inherit the shell's TEAMCLAUDE_CONFIG, so a non-default
 // config would silently be ignored and the service would serve a different
 // (or empty) account list than the CLI does.
-const serviceConfigPath = () => envVar('CONFIG') || null;
-const installServiceHere = () => installService({ configPath: serviceConfigPath() });
+function serviceConfigPath() {
+  return envVar('CONFIG') || null;
+}
+
+function installServiceHere() {
+  return installService({ configPath: serviceConfigPath() });
+}
 
 async function serviceCommand() {
   const sub = args[1] || 'status';

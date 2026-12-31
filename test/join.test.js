@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closedPort, spawnServer } from '../test-helpers/spawn-server.js';
 import { instanceLink } from '../src/dashboard.js';
@@ -116,7 +117,25 @@ test('a name that belongs to another address is not taken over', () => {
   assert.throws(() => placeOnList([{ name: 'desk', url: 'http://100.64.0.9:3456' }], { name: 'desk', url: 'http://100.64.0.2:3456' }), /--name/);
 });
 
-test('the real command links one real proxy to another, and keeps the link out of its output', async () => {
+/**
+ * Run the real CLI as the machine `desk` is, with a home of its own so no real
+ * unit is read or written.
+ * @param {any} desk @param {string[]} args @param {{ input?: string, path?: string }} [opts]
+ */
+async function cli(desk, args, { input = '', path = '' } = {}) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/index.js', import.meta.url)), ...args], {
+    env: { ...process.env, TEAMCLAUDE_CONFIG: desk.configPath, TEAMROUTER_CONFIG: desk.configPath, HOME: desk.dir, XDG_CONFIG_HOME: desk.dir, PATH: path + process.env.PATH },
+  });
+  let out = '';
+  child.stdout.on('data', d => { out += d; });
+  child.stderr.on('data', d => { out += d; });
+  child.stdin.end(input);
+  const code = await new Promise(resolve => child.once('close', resolve));
+  return { code, out };
+}
+
+/** Two real proxies, `hub` and `desk`, for as long as `run` takes. @param {(hub: any, desk: any) => Promise<void>} run */
+async function withPair(run) {
   const deadPort = await closedPort();
   const start = (/** @type {string} */ name) => spawnServer({
     config: () => ({
@@ -128,24 +147,57 @@ test('the real command links one real proxy to another, and keeps the link out o
   let desk;
   try {
     desk = await start('desk');
-    const child = spawn(process.execPath, [fileURLToPath(new URL('../src/index.js', import.meta.url)), 'join', '--address', `http://127.0.0.1:${desk.port}`], {
-      // A home of its own, so the check for an installed service reads no real unit.
-      env: { ...process.env, TEAMCLAUDE_CONFIG: desk.configPath, TEAMROUTER_CONFIG: desk.configPath, HOME: desk.dir, XDG_CONFIG_HOME: desk.dir },
-    });
-    let out = '';
-    child.stdout.on('data', d => { out += d; });
-    child.stderr.on('data', d => { out += d; });
-    child.stdin.end(instanceLink(`http://127.0.0.1:${hub.port}`, 'tc-hub-key') + '\n');
-    const code = await new Promise(resolve => child.once('close', resolve));
-    assert.equal(code, 0, out);
-    assert.match(out, /as "desk"/);
-    assert.doesNotMatch(out, /tc-(hub|desk)-key/);
-
-    const res = await fetch(`http://127.0.0.1:${hub.port}/teamclaude/peers/desk/machine`, { headers: { 'x-api-key': 'tc-hub-key' } });
-    assert.equal((await res.json()).enabled, true);
-    assert.doesNotMatch(await readFile(desk.configPath, 'utf8'), /tc-hub-key/);
+    await run(hub, desk);
   } finally {
     await desk?.stop();
     await hub.stop();
   }
-});
+}
+
+const joinArgs = (/** @type {any} */ desk) => ['join', '--address', `http://127.0.0.1:${desk.port}`];
+const linkTo = (/** @type {any} */ hub) => instanceLink(`http://127.0.0.1:${hub.port}`, 'tc-hub-key') + '\n';
+
+test('the real command links one real proxy to another, and keeps the link out of its output', () => withPair(async (hub, desk) => {
+  const { code, out } = await cli(desk, joinArgs(desk), { input: linkTo(hub) });
+  assert.equal(code, 0, out);
+  assert.match(out, /as "desk"/);
+  assert.doesNotMatch(out, /tc-(hub|desk)-key/);
+
+  const res = await fetch(`http://127.0.0.1:${hub.port}/teamclaude/peers/desk/machine`, { headers: { 'x-api-key': 'tc-hub-key' } });
+  assert.equal((await res.json()).enabled, true);
+  assert.doesNotMatch(await readFile(desk.configPath, 'utf8'), /tc-hub-key/);
+}));
+
+// The service step through the real command: only systemctl and loginctl are
+// stand-ins, which write down what they were asked. The proxy a restart would
+// start is the one already running.
+test('the real command installs the service through systemd', { skip: process.platform !== 'linux' }, () => withPair(async (hub, desk) => {
+  const bin = join(desk.dir, 'bin'), log = join(desk.dir, 'asked'), unit = join(desk.dir, 'systemd', 'user', 'teamclaude.service');
+  await mkdir(bin);
+  for (const name of ['systemctl', 'loginctl']) await writeFile(join(bin, name), `#!/bin/sh\necho ${name} "$@" >> '${log}'\n`, { mode: 0o755 });
+  await mkdir(join(desk.dir, 'systemd', 'user'), { recursive: true });
+  await writeFile(unit, 'an earlier install');
+
+  // Its running proxy takes the new settings when the service restarts, which
+  // the stand-in does not do: turn monitoring on the way the page would.
+  const on = await fetch(`http://127.0.0.1:${desk.port}/teamclaude/dashboard-setting`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': 'tc-desk-key' }, body: JSON.stringify({ setting: 'machines', value: true }),
+  });
+  assert.equal(on.status, 200);
+
+  const { code, out } = await cli(desk, joinArgs(desk), { input: linkTo(hub), path: bin + delimiter });
+  assert.equal(code, 0, out);
+  const asked = await readFile(log, 'utf8');
+  assert.match(asked, /systemctl --user restart teamclaude\.service/);
+  assert.match(asked, /loginctl enable-linger/);
+  assert.match(await readFile(unit, 'utf8'), /server --headless/);
+}));
+
+test('a bad link given to the real command leaves no service behind', () => withPair(async (_hub, desk) => {
+  const before = await readFile(desk.configPath, 'utf8');
+  const { code, out } = await cli(desk, ['join'], { input: 'nonsense\n' });
+  assert.equal(code, 1);
+  assert.match(out, /That is not a link/);
+  assert.equal(await readFile(desk.configPath, 'utf8'), before);
+  await assert.rejects(access(join(desk.dir, 'systemd')));
+}));
