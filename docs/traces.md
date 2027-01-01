@@ -28,7 +28,7 @@ teamclaude traces install               # starts collecting, history first
 
 To search from a computer, give it the read link as well. `teamclaude traces read-link` on the hub prints it, and `teamclaude traces connect` takes it.
 
-`install` and `hub-install` write systemd user services. On macOS and Windows, run `teamclaude traces collect` in a terminal or from your own scheduler. A systemd service stops when you log out unless you run `loginctl enable-linger` once.
+`install` and `hub-install` write systemd user services. Without systemd, as on macOS and Windows, `install` only turns collecting on; then keep `teamclaude traces collect` running in a terminal or from your own scheduler. `uninstall` turns it off again. A systemd service stops when you log out unless you run `loginctl enable-linger` once.
 
 ## Use it
 

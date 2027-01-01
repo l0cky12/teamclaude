@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -29,7 +29,7 @@ test('traces: set up, collect, search, show, pause and delete', { skip }, async 
   const config = path.join(home, 'teamclaude.json');
   const listen = `127.0.0.1:${await freePort()}`;
   writeFileSync(config, JSON.stringify({ upstreamProxy: false, accounts: [], traces: { hub: { listen, dir: path.join(home, 'store'), readKey: 'tcr-reads', machines: [] } } }));
-  const env = { PATH: process.env.PATH, HOME: home, TEAMCLAUDE_CONFIG: config, TEAMCLAUDE_DISABLE_AUTOUPDATE: '1' };
+  const env = { PATH: home, HOME: home, TEAMCLAUDE_CONFIG: config, TEAMCLAUDE_DISABLE_AUTOUPDATE: '1' };
   const start = (/** @type {string[]} */ args) => spawn(process.execPath, [ENTRY, 'traces', ...args], { env, stdio: 'pipe' });
   /** @param {string[]} args @param {string} [input] */
   const run = async (args, input = '') => {
@@ -65,7 +65,24 @@ test('traces: set up, collect, search, show, pause and delete', { skip }, async 
     await run(['resume']);
     assert.match((await run(['collect'])).err, /Collecting is off/);
     assert.match((await run(['collect', '--once'])).out, /claude 1 files, 0 excluded/);
-    assert.match((await run(['status'])).out, /laptop[\s\S]*claude\s+1 active/);
+    const waiting = path.join(home, '.codex/sessions/rollout-2026-01-01T00-00-00-0b0f7a30-6a55-4a8e-9a4a-2f5f7f0f2f11.jsonl');
+    mkdirSync(path.dirname(waiting), { recursive: true });
+    writeFileSync(waiting, `{"type":"session_meta","payload":"${'x'.repeat(3_000_000)}`);
+    await run(['collect', '--once']);
+    const status = (await run(['status'])).out;
+    assert.match(status, /laptop[\s\S]*claude\s+1 active/);
+    assert.match(status, /codex\s+1 files\s+3\.0 MB waiting/);
+
+    // Without systemd, install is what turns the foreground collector on.
+    assert.match((await run(['install'])).out, /no systemd here.*traces collect/);
+    appendFileSync(file, `${JSON.stringify({ type: 'user', uuid: 'v', timestamp: new Date().toISOString(), message: { content: 'foreground' } })}\n`);
+    const foreground = start(['collect']);
+    const [collected] = await once(foreground.stdout, 'data');
+    assert.match(String(collected), /Collected/);
+    foreground.kill();
+    await once(foreground, 'close');
+    assert.match((await run(['uninstall'])).out, /Collecting is off/);
+    assert.match((await run(['collect'])).err, /Collecting is off/);
 
     const found = (await run(['search', 'marker'])).out;
     const id = /#(\d+)/.exec(found)?.[1] ?? '';

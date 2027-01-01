@@ -70,12 +70,20 @@ test('a credential of several words is removed to its last one', () => {
     ['Authorization: Digest username="me", response="alpha"\nnext', 'Authorization: [REDACTED]\nnext'],
     ["curl -H 'X-Api-Key: alpha beta' next", "curl -H 'X-Api-Key: [REDACTED]' next"],
     ['curl -u me:alphabeta next', 'curl -u me:[REDACTED] next'],
+    ["curl -u 'me:alpha beta gamma' next", "curl -u 'me:[REDACTED]' next"],
+    ['curl --user="me:alpha \\"beta\\" gamma" next', 'curl --user="me:[REDACTED]" next'],
+    ['{"cmd":"curl -u \\"me:alpha beta\\" next"}', '{"cmd":"curl -u \\"me:[REDACTED]\\" next"}'],
+    ["curl -u'me:alpha beta' next", "curl -u'me:[REDACTED]' next"],
+    ["curl -u 'me:alpha'\\''s beta' next", "curl -u 'me:[REDACTED]' next"],
+    [`curl -u 'me:alpha'"'"'s beta' next`, "curl -u 'me:[REDACTED]' next"],
+    ["mysql --password 'alpha'\\''s beta' next", "mysql --password '[REDACTED]' next"],
+    ["curl -u 'me:alpha beta", "curl -u 'me:[REDACTED]"],
   ]) assert.equal(clean(text).value, left);
 });
 
 test('reading a long line stays fast', () => {
   const { clean } = createRedactor();
-  for (const piece of ['password="', 'authorization: ', 'password ', 'x-token', '--secret "', '\\"', '-----BEGIN PRIVATE']) clean(piece.repeat(200_000));
+  for (const piece of ['password="', 'authorization: ', 'password ', 'x-token', '--secret "', '\\"', '-----BEGIN PRIVATE', " -u 'me:", " -u 'a:b'\\''", '\\u0063']) clean(piece.repeat(200_000));
 });
 
 test('the credentials TeamClaude holds are found in any spelling', () => {
@@ -114,6 +122,14 @@ test('an excluded path is found in JSON within JSON, however that writes it', ()
     }
   }
   assert.equal(r.touches('/home/work/other'), false);
+});
+
+test('an excluded path is found when JSON writes plain letters as escapes', () => {
+  const r = createRedactor({ exclude: ['work/client'] });
+  for (const text of ['{"cwd":"/work\\u002f\\u0063lient"}', '{"cwd":"/\\u0057ork/cli\\u0065nt"}', JSON.stringify({ arguments: '{"path":"/work/\\u0063lient"}' })]) {
+    assert.equal(r.touches(text), true, text);
+    assert.equal(r.cleanLine(text).withheld, 1, text);
+  }
 });
 
 test('an excluded path with a backslash is found in a line and in a value', () => {

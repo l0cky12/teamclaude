@@ -16,7 +16,7 @@ import { toSpans } from './trace-export.js';
 import { createTraceHub, parseListen } from './trace-hub.js';
 import { askHub, hubUrl, isPrivateAddress } from './trace-net.js';
 import { createRedactor, secretsIn } from './trace-redact.js';
-import { installTraceUnit, uninstallTraceUnit } from './trace-service.js';
+import { hasSystemd, installTraceUnit, uninstallTraceUnit } from './trace-service.js';
 
 /** @typedef {{ listen: string, dir?: string, keepDays?: number, readKey: string, machines: { name: string, key: string }[] }} HubSettings */
 /** @typedef {{ enabled?: boolean, paused?: boolean, url?: string, key?: string, readKey?: string, exclude?: string[], hub?: HubSettings }} TraceSettings */
@@ -145,9 +145,10 @@ function printStatus(status, t) {
     const r = m.report;
     console.log(`\n${safeLine(m.name)}  last heard ${when(m.seen)} UTC  ${r.secrets ?? 0} secrets removed since its collector started`);
     for (const a of status.apps.filter((/** @type {any} */ a) => a.machine === m.name)) {
-      const here = r.apps?.[a.app];
-      console.log(`  ${safeLine(a.app).padEnd(7)} ${String(a.conversations).padStart(6)} ${safeLine(a.state).padEnd(9)}${a.state === 'active' ? ` ${size(a.bytes)}, ${when(a.first)} to ${when(a.last)}, ${size(here?.waiting ?? 0)} waiting` : ''}`);
+      console.log(`  ${safeLine(a.app).padEnd(7)} ${String(a.conversations).padStart(6)} ${safeLine(a.state).padEnd(9)}${a.state === 'active' ? ` ${size(a.bytes)}, ${when(a.first)} to ${when(a.last)}` : ''}`);
     }
+    // From the collector's own report: an app whose files all wait has nothing on the hub yet.
+    for (const [app, a] of Object.entries(r.apps ?? {})) console.log(`  ${safeLine(app).padEnd(7)} ${String(a.files).padStart(6)} files    ${size(a.waiting)} waiting`);
     if (Object.keys(r.errors ?? {}).length) console.log(`  could not read: ${safeLine(JSON.stringify(r.errors))}`);
   }
   if (status.unknown.length) console.log(`\nRecord types with no rule: ${status.unknown.map((/** @type {any} */ u) => `${safeLine(u.app)} ${safeLine(u.type)} ${u.count}`).join(', ')}`);
@@ -232,12 +233,13 @@ async function run(args, { readLink }) {
       const t = await settings();
       if (!t.key) throw new UsageError('No hub is set. Run "teamclaude traces connect" first.');
       await update(s => { s.enabled = true; });
+      if (!hasSystemd()) return console.log('Collecting is on. There is no systemd here, so keep "teamclaude traces collect" running yourself, in a terminal or from your own scheduler.');
       return console.log(`Collecting. Service: ${await installTraceUnit('collect', { configPath })}`);
     }
     case 'uninstall': {
       await update(t => { t.enabled = false; });
       const removed = [await uninstallTraceUnit('collect'), await uninstallTraceUnit('hub')];
-      return console.log(removed.some(Boolean) ? 'Stopped and removed. Collected traces stay on the hub.' : 'No service was installed here.');
+      return console.log(removed.some(Boolean) ? 'Stopped and removed. Collected traces stay on the hub.' : 'Collecting is off. No service was installed here.');
     }
     case 'hub-install': {
       const own = Object.values(networkInterfaces()).flatMap(l => l ?? []).find(a => a.family === 'IPv4' && !a.internal && isPrivateAddress(a.address))?.address;

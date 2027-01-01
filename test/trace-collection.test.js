@@ -219,6 +219,14 @@ world('a conversation that ran in an excluded folder, or used a tool there, is n
   assert.deepEqual(await texts(t), ['keep this', '[WITHHELD: excluded folder]']);
 });
 
+world('an excluded folder written with JSON escapes is excluded too', async t => {
+  claudeFile(t, 'cwd.jsonl', said(1, 'private', '/work/client-work').replace('client', '\\u0063lient'));
+  claudeFile(t, 'tool.jsonl', said(1, 'private') + used(2, 'Bash', { command: 'cd /client-work' }).replace('client', 'cl\\u0069ent'));
+  const report = await t.collector({ exclude: ['client-work'] }).pass();
+  assert.equal(report.apps.claude.excluded, 2);
+  assert.deepEqual(await texts(t), []);
+});
+
 world('one that touches an excluded folder later is taken off the hub, and stays off', async t => {
   const file = claudeFile(t, 's.jsonl', said(1, 'findable'));
   const c = t.collector({ exclude: ['client-work'] });

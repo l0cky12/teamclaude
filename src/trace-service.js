@@ -18,6 +18,8 @@ const systemctl = args => {
   return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() };
 };
 
+export const hasSystemd = () => systemctl(['--version']).code === 0;
+
 /** @param {Role} role */
 const unitName = role => `teamclaude-traces-${role}.service`;
 /** @param {Role} role @param {string} home */

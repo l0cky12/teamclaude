@@ -19,8 +19,12 @@ export const WITHHELD = '[WITHHELD: excluded folder]';
 const PASSWORD_NAME = '(?:passw(?:or)?d|passphrase|pwd|secret)';
 const NAME = '(?:passw(?:or)?d|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|auth(?:orization)?|cookie)';
 
-// The rest of a quoted text, spaces and escaped quotes included, or of the line when the quote is never closed.
-const QUOTED = '(\\\\{0,3}["\'])(?!\\$|%[sdv]|\\{\\{)(?:(?!\\2)(?:\\\\.|[^\\r\\n])){4,2000}?(\\2|(?=[\\r\\n]|$))';
+const QUOTE = '(\\\\{0,3}["\'])';
+// How a shell puts a quote inside quotes: '\\'' or '"'"'. The text goes on after it.
+const GOES_ON = '\\2(?:\\\\{1,4}\\2|\\\\{0,3}"\\2\\\\{0,3}")\\2';
+// The rest of a text after the quote in group 2, spaces and escaped quotes included, or of the line when the quote is never closed.
+const TO_QUOTE = `(?:${GOES_ON}|(?!\\2)(?:\\\\.|[^\\r\\n])){4,2000}?((?!${GOES_ON})\\2|(?=[\\r\\n]|$))`;
+const QUOTED = `${QUOTE}(?!\\$|%[sdv]|\\{\\{)${TO_QUOTE}`;
 
 // Every pattern is bounded or anchored on a literal: these run over lines of many megabytes.
 /** @type {[RegExp, string][]} */
@@ -40,7 +44,8 @@ const PATTERNS = [
   [/\b((?:set-)?cookie["']?\s*:\s*["']?)[^\r\n"']{8,}/gi, `$1${REDACTED}`],
   [/(:\/\/[^\s/:@"']{0,100}:)[^\s/@"']{1,200}@/g, `$1${REDACTED}@`],
   [/([?&](?:key|code|sig|signature|auth|pass|token|[a-z_]{1,30}(?:token|key|secret))=)[^\s&"'#<>\\]{6,}/gi, `$1${REDACTED}`],
-  [/(\s(?:-u|--user)[\s=]\s{0,4}["']?[^\s:"']{1,100}:)[^\s"']{4,200}/g, `$1${REDACTED}`],
+  [new RegExp(`(\\s(?:-u|--user)[\\s=]{0,5}${QUOTE}[^:"'\\r\\n]{1,100}:)${TO_QUOTE}`, 'g'), `$1${REDACTED}$3`],
+  [/(\s(?:-u|--user)[\s=]\s{0,4}[^\s:"']{1,100}:)[^\s"']{4,200}/g, `$1${REDACTED}`],
   [new RegExp(`(--?(?:[a-z]{1,20}-)?${NAME}(?:\\s{1,4}|=))${QUOTED}`, 'gi'), `$1$2${REDACTED}$3`],
   [new RegExp(`(${PASSWORD_NAME}[A-Za-z0-9_]{0,30}["'\\\\]{0,3}\\s{0,4}[:=]\\s{0,4})${QUOTED}`, 'gi'), `$1$2${REDACTED}$3`],
   // "password: several words" on a line of its own, as in YAML.
@@ -93,6 +98,10 @@ function inAnyJson(text) {
   }).join('');
 }
 
+const ESCAPED_ASCII = /\\+u00([2-7][0-9a-f])/gi;
+/** Raised when folders are recognised in more forms, so what was collected before is looked at again. */
+const MATCHING = 2;
+
 /**
  * @param {{ exclude?: string[], secrets?: string[] }} rules
  *   `exclude` holds parts of paths, matched in any case.
@@ -104,10 +113,14 @@ export function createRedactor({ exclude = [], secrets = [] } = {}) {
   const names = parts.length ? new RegExp(parts.map(inAnyJson).join('|'), 'i') : null;
   const known = secrets.length ? new RegExp([...new Set(secrets)].sort((a, b) => b.length - a.length).map(escaped).join('|'), 'g') : null;
 
+  /** Whether a text names an excluded folder. JSON may write any letter as an escape, at any depth. @param {string} text */
+  const named = text => !!names && (names.test(text)
+    || (text.includes('u00') || text.includes('U00')) && names.test(text.replace(ESCAPED_ASCII, (_all, hex) => String.fromCharCode(parseInt(hex, 16)))));
+
   /** @param {any} value @param {{ secrets: number, withheld: number }} count @param {boolean} secretField @returns {any} */
   const walk = (value, count, secretField) => {
     if (typeof value === 'string') {
-      if (names?.test(value)) { count.withheld++; return WITHHELD; }
+      if (named(value)) { count.withheld++; return WITHHELD; }
       if (secretField && value.length >= 6) { count.secrets++; return REDACTED; }
       const out = removeSecrets(known ? value.replace(known, REDACTED) : value);
       if (out !== value) count.secrets++;
@@ -130,12 +143,12 @@ export function createRedactor({ exclude = [], secrets = [] } = {}) {
   return {
     clean,
 
-    /** Changes when the excluded folders do, so earlier decisions can be made again. */
-    rules: createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16),
+    /** Changes when the excluded folders or the way they are found do, so earlier decisions can be made again. */
+    rules: createHash('sha256').update(JSON.stringify([MATCHING, parts])).digest('hex').slice(0, 16),
 
     /** Whether any of these values names an excluded folder. @param {unknown} values */
     touches(values) {
-      return !!names && names.test(typeof values === 'string' ? values : JSON.stringify(values) ?? '');
+      return named(typeof values === 'string' ? values : JSON.stringify(values) ?? '');
     },
 
     /** A line of a session file. One that is not JSON is cleaned as plain text.
