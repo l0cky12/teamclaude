@@ -471,6 +471,7 @@ teamclaude attach            # Open the live dashboard against a running server
 teamclaude dashboard         # Open the web dashboard in the browser (needs server)
 teamclaude desktop           # Start the proxy in the background if needed, then open the dashboard
 teamclaude join              # Show this machine on another one's Machines page (docs/machines.md)
+teamclaude traces status     # Your own AI conversations, collected from your machines (docs/traces.md)
 teamclaude service install   # Run the proxy as a login service (uninstall/status/print)
 teamclaude switch [name]     # Prefer an account; no name lists them (needs server)
 teamclaude statusline        # Claude Code status line: account, usage, move advice

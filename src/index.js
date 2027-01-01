@@ -395,6 +395,11 @@ switch (command) {
     await joinCommand();
     process.exit(0);
     break;
+  case 'traces': {
+    const { tracesCommand } = await import('./trace-cli.js');
+    process.exit(await tracesCommand(args.slice(1), { readLink: readJoinLink }));
+    break;
+  }
   case 'probe':
     await probeCommand();
     process.exit(0);
@@ -3530,12 +3535,13 @@ async function serviceCommand() {
  * The link `join` needs, typed or piped in. It holds the other machine's proxy
  * key, so it is never an argument (shell history and `ps` would keep it) and
  * a terminal does not show it.
+ * @param {string} [ask]
  * @returns {Promise<string>}
  */
-async function readJoinLink() {
+async function readJoinLink(ask = 'Paste the link from the other machine\'s dashboard (Machines, Add a machine).') {
   const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
   const tty = !!process.stdin.isTTY;
-  if (tty) process.stderr.write('Paste the link from the other machine\'s dashboard (Machines, Add a machine). It is not shown.\n> ');
+  if (tty) process.stderr.write(`${ask} It is not shown.\n> `);
   const rl = createInterface({ input: process.stdin, output: silent, terminal: tty });
   rl.on('SIGINT', () => process.exit(130));
   /** @type {string} */
@@ -4833,6 +4839,10 @@ Commands:
                       Show this machine on another one's Machines page: turns
                       monitoring on, installs the service and links it there.
                       Asks for the link that dashboard shows (Add a machine)
+  traces <sub>        Collect your own AI conversations from your machines into
+                      one private store you can search: status | search | show |
+                      delete | pause | resume | exclude | connect | install |
+                      hub-install | add-machine (off by default)
   service <sub>       Run the proxy as a user service that starts at login and
                       restarts on its own: install | uninstall | status | print
                       (LaunchAgent on macOS, systemd --user unit on Linux;
