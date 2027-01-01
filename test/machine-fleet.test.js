@@ -154,23 +154,32 @@ test('a missing reading is a dash and a reason, never a zero', () => {
   assert.equal(row.temperature.text, 'No sensor');
   const facts = Object.fromEntries(row.facts);
   assert.match(facts.RAM, /docs\/machines\.md/);
+  assert.equal(row.note, 'Linux box. CPU and RAM need extra Docker mounts, see details', 'said without opening the row');
   assert.match(facts['T3 threads'], /does not know/);
   const zero = machineRow(machine({ snapshot: snapshot({ cpu: 0, threads: { running: 0, total: 0 } }) }));
   assert.deepEqual([zero.cpu.text, zero.running, zero.total], ['0%', '0', '0'], 'a real zero is shown as one');
+});
+
+test('a virtual network is not mistaken for a virtual machine', () => {
+  const row = machineRow(machine({ snapshot: snapshot({ network: 'virtual' }) }));
+  assert.deepEqual([row.network, row.note], ['Virtual network', 'Linux box']);
 });
 
 test('down, stale, off, outdated and refused are said differently', () => {
   const said = (/** @type {any} */ o) => { const r = machineRow(machine(o)); return [r.status, r.note]; };
   assert.deepEqual(said({}), ['Up', 'Linux box']);
   assert.deepEqual(said({ state: 'down', seenSeconds: 7200 }), ['Down', 'Seen 2 hours ago']);
-  assert.deepEqual(said({ state: 'down', seenSeconds: null, snapshot: null }), ['Down', 'Not seen yet']);
+  assert.deepEqual(said({ state: 'down', seenSeconds: null, snapshot: null }), ['Down', 'Never answered. Check its address in Settings']);
   assert.deepEqual(said({ snapshot: snapshot({ ageSeconds: 300 }) }), ['Stale', 'Read 5 minutes ago']);
-  assert.deepEqual(said({ state: 'off', snapshot: null }), ['Up', 'Monitoring is off there']);
-  assert.deepEqual(said({ state: 'outdated', snapshot: null }), ['Up', 'Its TeamRouter is too old']);
+  assert.deepEqual(said({ state: 'off', snapshot: null }), ['Up', 'Monitoring is off. Turn it on in its own dashboard']);
+  assert.deepEqual(said({ self: true, state: 'off', snapshot: null }), ['Up', 'Monitoring is off. Turn it on above']);
+  assert.deepEqual(said({ state: 'outdated', snapshot: null }), ['Up', 'Its TeamRouter is too old for readings. Update it there']);
   assert.deepEqual(said({ state: 'refused', snapshot: null }), ['Up', 'Its key is not accepted']);
   assert.deepEqual(said({ state: 'checking', snapshot: null }), ['Checking', 'No answer yet']);
   const down = machineRow(machine({ state: 'down', seenSeconds: 9, path: { type: 'tailscale', online: true } }));
   assert.match(down.facts[0][1], /computer is on/);
+  const address = (/** @type {any} */ o) => machineRow(machine({ state: 'down', ...o })).facts.some(f => f[0] === 'Address');
+  assert.deepEqual([address({ seenSeconds: null, snapshot: null }), address({ seenSeconds: 9 })], [true, false], 'only one that never answered may have a wrong address');
   assert.deepEqual([down.cpu.text, down.memory.text, down.running, down.total, down.history.length], ['–', '25%', '–', '1,200', 0], 'its last RAM stays, its CPU does not');
 });
 

@@ -122,6 +122,8 @@ export function machineRow(machine) {
   const down = machine.state === 'down';
   const stale = machine.state === 'ok' && !!s && s.ageSeconds > MACHINE_STALE_SECONDS;
   const old = down || stale;
+  // Docker inside LXC: the one gap in an otherwise good answer that its owner can close.
+  const blocked = !!s && s.cpu === 'host-mounts' && s.memory === 'host-mounts';
   const word = { text: '–', word: true };
   /** @param {any} v @returns {Cell} */
   const share = v => {
@@ -130,17 +132,19 @@ export function machineRow(machine) {
   };
   const kinds = /** @type {Record<string, string>} */ ({ linux: 'Linux box', windows: 'Windows PC', macos: 'Mac', vm: 'Virtual machine', lxc: 'LXC container' });
   const paths = { local: 'Local', 'tailscale-direct': 'Tailscale direct', 'tailscale-relayed': 'Tailscale relayed', tailscale: 'Tailscale', lan: 'Local network', remote: 'Internet' };
-  const networks = /** @type {Record<string, string>} */ ({ ethernet: 'Ethernet', wifi: 'Wi-Fi', virtual: 'Virtual' });
+  const networks = /** @type {Record<string, string>} */ ({ ethernet: 'Ethernet', wifi: 'Wi-Fi', virtual: 'Virtual network' });
   const states = {
-    ok: machine.self ? 'This machine' : kinds[kind], waiting: 'First readings on the way', off: 'Monitoring is off there',
-    outdated: 'Its TeamRouter is too old', refused: 'Its key is not accepted', error: 'Unreadable answer', checking: 'No answer yet',
-    down: machine.seenSeconds == null ? 'Not seen yet' : 'Seen ' + machineAge(machine.seenSeconds) + ' ago',
+    ok: (machine.self ? 'This machine' : kinds[kind]) + (blocked ? '. CPU and RAM need extra Docker mounts, see details' : ''), waiting: 'First readings on the way',
+    off: machine.self ? 'Monitoring is off. Turn it on above' : 'Monitoring is off. Turn it on in its own dashboard',
+    outdated: 'Its TeamRouter is too old for readings. Update it there', refused: 'Its key is not accepted', error: 'Unreadable answer', checking: 'No answer yet',
+    down: machine.seenSeconds == null ? 'Never answered. Check its address in Settings' : 'Seen ' + machineAge(machine.seenSeconds) + ' ago',
   };
   /** @type {[string, string][]} */
   const facts = [];
   if (down) {
     facts.push(['Status', machine.path.online ? 'Tailscale says the computer is on, but its TeamRouter does not answer.'
       : machine.path.online === false ? 'Tailscale says the computer is offline.' : 'Its TeamRouter does not answer. The computer may still be on.']);
+    if (machine.seenSeconds == null) facts.push(['Address', 'It has not answered since this TeamRouter started. If it is on, check its address under Settings, Linked instances: one that starts with 172. is often inside its own Docker, where no other computer reaches it.']);
   }
   if (machine.state === 'off') facts.push(['Status', machine.self ? 'Turn monitoring on above.' : 'Open its dashboard and turn on Machines there.']);
   if (machine.state === 'outdated') facts.push(['Status', 'Update TeamRouter on it to see its readings.']);

@@ -63,7 +63,7 @@ Readings are taken every 10 seconds. Threads and containers are read every 30 se
 |---|---|---|---|---|
 | Up / Down | Whether its TeamClaude answered within 5 seconds. Down can mean the computer is off or only that TeamClaude is. When Tailscale runs here, the row's details say which | same | same | same |
 | Stale | It answers, but its last reading is over a minute old | same | same | same |
-| Connection | What the default route uses: Ethernet, Wi-Fi, or Virtual (a bridge, or a container's own network). Below it, how this dashboard's machine reaches it | `/proc/net/route`, `/sys/class/net` | `Get-NetRoute`, `Get-NetAdapter`, every 5 minutes | `route`, `networksetup`, every 5 minutes |
+| Connection | What the default route uses: Ethernet, Wi-Fi, or Virtual network (a bridge, or a container's own network; it does not mean a virtual machine). Below it, how this dashboard's machine reaches it | `/proc/net/route`, `/sys/class/net` | `Get-NetRoute`, `Get-NetAdapter`, every 5 minutes | `route`, `networksetup`, every 5 minutes |
 | CPU | Percent of the whole machine since the last reading, 0 to 100. Waiting for a disk counts as idle | `/proc/stat` | Node's `os.cpus()`. Close to "% Processor Time"; Task Manager shows "Processor Utility", which is higher when the CPU is boosting | `os.cpus()` |
 | RAM | Memory that is not available to programs. File cache is not counted | `MemTotal − MemAvailable`, as `free` | total − free | app, wired and compressed memory, from `vm_stat` |
 | Disk | One file system: used, as a share of what can be used without root, as `df` prints it | `/` | the system drive | `/` |
@@ -76,6 +76,17 @@ A reading that does not exist is shown as `–` or in words, never as 0, and the
 **macOS support has not been tried on a Mac.** It is written from Apple's documentation.
 
 A virtual machine or LXC container has no way to know the name of its host. Set it with `runsOn`. Where such a guest can see a CPU sensor, it is the host's, and the page says so.
+
+## When a row has no figures
+
+The row says why, and what to do:
+
+| It says | Do this |
+|---|---|
+| Monitoring is off | Open that machine's own dashboard, choose **Machines**, then **Turn on** |
+| Its TeamRouter is too old for readings | Update it there, then turn monitoring on there |
+| Never answered | It has not answered since this TeamRouter started. If the computer is on, check its address under **Settings**, **Linked instances**. An address that starts with `172.` is often the machine's own Docker network, which no other computer can reach. A container published only on `127.0.0.1` cannot be reached either: use `tailscale serve --bg --tcp=3456 tcp://127.0.0.1:3456` there, and link its Tailscale address |
+| CPU and RAM need extra Docker mounts | See [Docker inside an LXC container](#docker-inside-an-lxc-container) |
 
 ## Settings
 
@@ -106,7 +117,7 @@ A container's CPU is its share of the whole machine, where `docker stats` prints
 
 CPU, RAM, uptime and temperature are the host's without any extra mount. Two things need help:
 
-- **Connection:** the container sees its own network, shown as Virtual. With `--network host` it sees the host's.
+- **Connection:** the container sees its own network, shown as Virtual network. With `--network host` it sees the host's.
 - **T3 threads:** mount T3 Code's `userdata` folder read-only, hide its secrets, and set `"t3Home": "/t3"`. Mount the folder, not the one file, because SQLite needs the files beside it:
 
   ```sh
