@@ -317,7 +317,7 @@ None was called with a real key.
 | Qoder | `qodercli --acp` | b, c | Install `@qoder-ai/qodercli`. A Qoder account |
 | Kilo Code | `kilo acp` | b, c | Install `@kilocode/cli`. A Kilo account |
 | Devin | `devin acp` | b, c | Install the Devin CLI and sign in |
-| Agoragentic | `agoragentic-mcp --acp` | b, c | Install `agoragentic-mcp`. An Agoragentic account. It is an agent marketplace, not a model provider |
+| Agoragentic | — | d | Marketplace and task router. Its local adapter provides no coding chat or model selection. |
 | Any other ACP agent | the command you type | b | `teamclaude acp custom on` on the machine first |
 
 Where the table says "Install", `teamclaude providers` prints the full
@@ -336,6 +336,9 @@ started.
 - "Meta Code" is Muse Code, Meta's coding agent. Its program is `muse`.
 - "OpenPi" is most likely Pi, the coding agent at pi.dev. A project named
   `openpi` exists too, but it is a robotics model, not a coding agent.
-- Agoragentic is an agent marketplace and task router. It has no chat
-  endpoint, so it cannot be a pooled backend. It is on the ACP registry, so
-  it can be registered as a coding agent.
+- Agoragentic (Triptych OS) stays searchable under **Not available**.
+  Its [local ACP adapter](https://github.com/Agoragentic/agoragentic-integrations/tree/main/acp)
+  is for protocol tests. The older registry command fails TeamClaude's
+  `session/new` check. For marketplace tasks, use Agoragentic's SDKs.
+  Saved entries remain in **Coding agents** as custom commands.
+  Choose **Remove** there to clear an old registration.

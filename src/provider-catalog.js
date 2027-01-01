@@ -273,18 +273,14 @@ const ENTRIES = [
     home: 'https://devin.ai',
     acp: { command: ['devin', 'acp'], maker: 'vendor' },
   },
-  {
-    id: 'agoragentic', name: 'Agoragentic', aliases: ['agora', 'triptych'],
-    about: 'An agent marketplace and task router. It is not a model provider.',
-    home: 'https://agoragentic.com',
-    acp: {
-      command: ['agoragentic-mcp', '--acp'], install: 'npm install -g agoragentic-mcp@1.3.0', maker: 'vendor',
-      note: 'It sells tasks from other agents and takes payment from a wallet. Read its terms before signing in.',
-    },
-    unsupported: 'It has no chat endpoint, so it cannot be a pooled backend. It can only be registered as a coding agent.',
-  },
 
   // Asked for or likely to be searched, and not possible.
+  {
+    id: 'agoragentic', name: 'Agoragentic', aliases: ['agora', 'triptych', 'triptych os'],
+    about: 'An agent marketplace and task router.',
+    home: 'https://agoragentic.com',
+    unsupported: 'The local adapter exposes tools. It provides neither a coding agent nor a model backend for TeamClaude.',
+  },
   {
     id: 'groq', name: 'Groq', about: 'Groq model API.', home: 'https://groq.com',
     unsupported: 'Groq answers OpenAI\'s format only, and this proxy does not translate formats.',
