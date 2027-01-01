@@ -2,7 +2,11 @@
 
 How TeamClaude learns each account's quota, the two optional background jobs, an API-key account's prepaid credit, and what happens when everything is spent.
 
-On the dashboard's **Quota usage** page, choose **Show email** beneath an account name to see its full sign-in address. Choose **Hide email** to hide it sooner. Each row hides its address automatically 15 seconds after you reveal it.
+On **Accounts → Limits**, compare the five-hour and weekly percentages left across providers. **Low** shows accounts with 30% or less left in either window, lowest first. **Out** shows accounts at zero in either window, ordered by when the depleted windows reset. An unknown reset sorts last. **OK** means the reported windows are above 30%. **Unknown** means neither window has a current reading. A dash marks an unavailable value.
+
+The comparison shows the two readings independently, so an account can have five-hour quota left and still be out for the week. The weekly reset uses your browser's local time. Select a row for more detail, or choose **Details** for the full provider tables, including model-specific limits, monthly plans, backend budgets and pooled totals. Those tables show usable five-hour capacity as zero when the weekly limit blocks it. The filters describe the two quota windows only. Other limits and sign-in status can still prevent routing.
+
+In an expanded comparison row or in **Details**, choose **Show email** beneath an account name to see its full sign-in address. Choose **Hide email** to hide it sooner. Each row hides its address automatically 15 seconds after you reveal it.
 
 ## How quota is observed
 

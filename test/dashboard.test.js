@@ -20,7 +20,7 @@ import {
   fmtUntil, accountState, overviewFleet, trafficScale, requestStrip,
   homeClock, homeWhen, homeDayPart, homeGroups, homeHeadline, homeAlert, homeRunout, homeBroken, homeUsage, homeCost, homeAccountRow, homePoolRow, homeEvents,
   ACCOUNT_STATES, accountStatusText, accountFilter, accountCard,
-  isCurrentAccount, quotaCell, quotaRow, quotaLabel, quotaSignIn, quotaSection, nextQuotaSort, fmtAgo,
+  isCurrentAccount, quotaCell, quotaRow, quotaLabel, quotaSignIn, quotaSection, quotaComparison, nextQuotaSort, fmtAgo,
   LOG_KINDS, mergeLogEvents, filterLogEvents, logEventFailed, logStatusChip, logSearchMatch, logTime, logRow, logEventClient, logEventTone,
   logReading, logCountText,
   providerTone, needsSignIn, fileSignInHint, isLoopbackHost, signInRequest, signInPlan, signInStatusOutcome, removeRequest, removeOutcome,
@@ -394,7 +394,7 @@ test('quotaSignIn warns for an enabled signed-out OAuth account only', () => {
 });
 
 test('the Quota page outlines a signed-out row, shows the short label and warns in words', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   await page.answer(200, { accounts: [
     { name: 'work', email: 'jonathan.smith@example.com', provider: 'anthropic', type: 'oauth', status: 'error', quota: {} },
     { name: 'file@example.com', provider: 'anthropic', type: 'oauth', status: 'error', credentialsFromFile: true, quota: {} },
@@ -1811,6 +1811,13 @@ function bootPage({ storedKey = null, storedTheme = null, storedInstance = null,
   return { byId, store, requests, answer, answerTo, runTimers, rootAttrs, click, labelled, findLast, built, focused, document, poll: () => { mark = built.length; poll(); } };
 }
 
+// Exercise the provider tables through the same view switch as an operator.
+function bootQuotaDetails(options = {}) {
+  const page = bootPage(options);
+  page.byId('quotaView').fire('click');
+  return page;
+}
+
 const EMPTY_LOG_FOR_SIGN_IN = (url) => (url.includes('/logs?') ? { status: 200, body: { generation: 'g', lastId: 0, events: [] } } : null);
 
 // The provider list the popup reads, built by the code the server answers
@@ -2257,8 +2264,65 @@ test('a status poll between quota refresh saves does not replace the queued choi
   assert.equal(page.requests[0].init.body, '{"seconds":90}');
 });
 
-test('the fold row shows a provider\'s exhausted accounts, survives polls and tabs, and can hide them again', async () => {
+test('quota comparison keeps the reported five-hour value when the week runs out', () => {
+  const now = Date.now();
+  const compare = quota => quotaComparison({ quota }, now);
+  const weekly = compare({ unified5h: 0.25, unified7d: 1, unified7dReset: now + 1000 });
+  assert.equal(weekly.five.left, 0.75);
+  assert.equal(weekly.state, 'Out');
+  assert.equal(weekly.order, now + 1000);
+  assert.equal(compare({ unified5h: 1, unified5hReset: now + 2000, unified7d: 1, unified7dReset: now + 1000 }).order, now + 2000);
+  assert.equal(compare({ unified5h: 1 }).order, Infinity);
+  assert.equal(compare({ unified5h: 0.7 }).state, 'Low');
+  assert.equal(compare({ unified7d: 0.69 }).state, 'OK');
+  assert.equal(compare({ unified7d: 1, unified7dReset: now }).state, 'Unknown');
+  assert.equal(compare({ unified7d: 1, planPeriod: 'monthly' }).week, null);
+  assert.equal(compare({ backend: { utilization: 1 } }).state, 'Unknown');
+});
+
+test('paired quota bars filter across providers, keep focus without scrolling and expand into details', async () => {
+  const now = Date.now();
   const page = bootPage();
+  const fleet = { accounts: [
+    { name: 'spent', provider: 'codex', quota: { unified5h: 0.25, unified7d: 1, unified7dReset: now + 3600000 } },
+    { name: 'good', provider: 'anthropic', quota: { unified7d: 0.1 } },
+    { name: 'low', provider: 'anthropic', quota: { unified5h: 0.8 } },
+    { name: 'last', provider: 'codex', quota: { unified7d: 0.999 } },
+    { name: 'empty', provider: 'codex', quota: {} },
+  ] };
+  await page.answer(200, fleet);
+  const rows = () => page.findLast(e => e.className === 'qc-list').children.filter(e => e.className === 'qc-line');
+  const names = () => rows().map(row => row.children[0].children[2].textContent);
+  assert.deepEqual(names(), ['last', 'low', 'spent', 'good', 'empty']);
+  assert.equal(rows()[0].children[2].children[2].textContent, '<1%');
+  page.findLast(e => e.getAttribute('data-q') === 'filter:Out').fire('click');
+  assert.deepEqual(names(), ['spent']);
+  const row = rows()[0];
+  assert.equal(row.children[1].children[2].textContent, '75%');
+  assert.ok(row.children[3].children[1].textContent.includes(':'));
+  page.document.activeElement = row;
+  row.fire('click');
+  page.poll();
+  await page.answer(200, fleet);
+  assert.deepEqual(names(), ['spent']);
+  assert.equal(page.focused.at(-1).el, rows()[0]);
+  assert.deepEqual(page.focused.at(-1).opts, { preventScroll: true });
+  assert.equal(rows()[0].getAttribute('aria-expanded'), 'true');
+  assert.ok(page.labelled('75%'));
+  const provider = page.byId('quotaProvider');
+  provider.value = 'anthropic';
+  provider.fire('change');
+  assert.deepEqual(names(), []);
+  page.findLast(e => e.getAttribute('data-q') === 'filter:Low').fire('click');
+  assert.deepEqual(names(), ['low']);
+  page.byId('quotaView').fire('click');
+  assert.equal(page.byId('quotaView').textContent, 'Compare');
+  page.byId('quotaView').fire('click');
+  assert.deepEqual(names(), ['low']);
+});
+
+test('the fold row shows a provider\'s exhausted accounts, survives polls and tabs, and can hide them again', async () => {
+  const page = bootQuotaDetails();
   const ready = (name) => ({ name, quota: { unified5h: 0, unified7d: 0.2 } });
   const spent = (name) => ({ name, quota: { unified5h: 0, unified7d: 1 } });
   const fleet = { accounts: [
@@ -2296,7 +2360,7 @@ test('the fold row shows a provider\'s exhausted accounts, survives polls and ta
   await page.answer(200, fleet);
   assert.equal(page.labelled('quota-spent-demo'), 2, 'recovered quota returns on its own');
   assert.equal(page.labelled('2 exhausted'), 1);
-  const fresh = bootPage();
+  const fresh = bootQuotaDetails();
   await fresh.answer(200, fleet);
   assert.equal(fresh.labelled('quota-ready-two'), 2);
   assert.equal(fresh.labelled('quota-ready-demo'), 1, 'a new page folds a big section');
@@ -2304,7 +2368,7 @@ test('the fold row shows a provider\'s exhausted accounts, survives polls and ta
 });
 
 test('a small section shows its exhausted accounts, and one can still fold them', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   await page.answer(200, { accounts: [
     { name: 'small-ready', quota: { unified5h: 0, unified7d: 0.2 } },
     { name: 'small-spent', quota: { unified5h: 0, unified7d: 1 } },
@@ -2317,7 +2381,7 @@ test('a small section shows its exhausted accounts, and one can still fold them'
 });
 
 test('Claude and Codex each get a pool per column, five-hour first, without changing the weekly figures', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   await page.answer(200, {
     accounts: [
       { name: 'claude', provider: 'anthropic', quota: { unified5h: 0.2, unified7d: 0.4, unified7dFable: 0.6 } },
@@ -2344,7 +2408,7 @@ test('Claude and Codex each get a pool per column, five-hour first, without chan
 });
 
 test('a column no account reports a reading for is not drawn as full or empty', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   await page.answer(200, {
     accounts: [
       { name: 'claude', provider: 'anthropic', quota: { unified7d: 0.3 } },
@@ -2360,7 +2424,7 @@ test('a column no account reports a reading for is not drawn as full or empty', 
   assert.equal(page.built.filter(e => e.className === 'q-mp mono' && e.textContent === '100% left').length, 0);
   assert.deepEqual(text('q-text'), ['quota unknown (no traffic observed yet)'], 'the Codex row says why it has no bars');
   // A plan that states no session window gets no five-hour column to be unknown in.
-  const stated = bootPage();
+  const stated = bootQuotaDetails();
   await stated.answer(200, { accounts: [{ name: 'claude', provider: 'anthropic', quota: { unified7d: 0.3, sessionWindowStated: false } }] });
   assert.deepEqual(stated.built.filter(e => e.className === 'q-pl').map(e => e.textContent), ['7-day limit']);
 });
@@ -2389,7 +2453,7 @@ for (const status of [401, 403]) {
 }
 
 test('a row\'s refresh button probes that one account, then polls for the new bars', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   await page.answer(200, {
     accounts: [
       { name: 'refresh-reading', provider: 'anthropic', quota: { unified7d: 0.1 } },
@@ -2423,7 +2487,7 @@ test('a row\'s refresh button probes that one account, then polls for the new ba
 });
 
 test('a rate-limited row says when it retries in yellow, keeps its bars and greys out its button', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   const retryAt = Date.now() + 30 * 60_000;
   const clock = new Date(retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   await page.answer(200, {
@@ -2456,7 +2520,7 @@ test('an Accounts card says a window reset unread under its bar, where the note 
 });
 
 test('a 409 rate-limit answer to the button reads as a delay, not a failure', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   await page.answer(200, {
     accounts: [{ name: 'rl-409', provider: 'anthropic', quota: {} }],
     probe: { accounts: [{ name: 'rl-409', status: 'never' }] },
@@ -2487,7 +2551,7 @@ const LEDGER_FLEET = () => ({
 
 test('Quota reveals each sign-in email independently and polls preserve its original deadline', async () => {
   let time = Date.now();
-  const page = bootPage({ manualTimers: true, now: () => time });
+  const page = bootQuotaDetails({ manualTimers: true, now: () => time });
   const [a, b, c] = LEDGER_FLEET().accounts;
   a.email = 'long-sign-in-address-for-testing@example.com';
   b.email = 'second@example.com';
@@ -2553,7 +2617,7 @@ test('Quota reveals each sign-in email independently and polls preserve its orig
 });
 
 test('a row opens into a drawer that survives polls, closes again, and links to the Accounts page', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   const fleet = LEDGER_FLEET();
   await page.answer(200, fleet);
   assert.equal(page.labelled('Conversations'), 0, 'rows start closed');
@@ -2579,7 +2643,7 @@ test('a row opens into a drawer that survives polls, closes again, and links to 
 });
 
 test('a column head sorts the section, a second click turns it round, a third gives the config order back', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   const fleet = LEDGER_FLEET();
   await page.answer(200, fleet);
   const names = (/** @type {number} */ from) => page.built.slice(from).filter(e => e.className === 'q-name mono').map(e => e.textContent);
@@ -2601,7 +2665,7 @@ test('a column head sorts the section, a second click turns it round, a third gi
 });
 
 test('a rebuild hands keyboard focus back to the row that had it', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   const fleet = LEDGER_FLEET();
   await page.answer(200, fleet);
   const key = cardNoteKey(fleet.accounts[1]);
@@ -2613,11 +2677,12 @@ test('a rebuild hands keyboard focus back to the row that had it', async () => {
   const focused = page.focused.at(-1);
   assert.ok(focused, 'something was focused');
   assert.equal(focused.el.textContent, 'ledger-b');
+  assert.deepEqual(focused.opts, { preventScroll: true });
   assert.ok(page.built.indexOf(focused.el) >= from, 'the control built by this render, not the one it replaced');
 });
 
 test('a rebuild hands focus back to a row\'s action, so Reset usage can be confirmed from the keyboard', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   const fleet = LEDGER_FLEET();
   await page.answer(200, fleet);
   const key = cardNoteKey(fleet.accounts[1]);
@@ -2632,7 +2697,7 @@ test('a rebuild hands focus back to a row\'s action, so Reset usage can be confi
 });
 
 test('a sort belongs to the section whose head was clicked', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   const now = Date.now();
   await page.answer(200, { accounts: [
     { name: 'claude-a', provider: 'anthropic', quota: { unified5h: 0.1, unified5hReset: now + 3600_000, unified7d: 0.2, unified7dReset: now + 86_400_000, unified7dFable: 0.3, unified7dFableReset: now + 86_400_000 } },
@@ -2646,7 +2711,7 @@ test('a sort belongs to the section whose head was clicked', async () => {
 });
 
 test('a pool nobody reports says how many have no reading, not that none are spent', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   const now = Date.now();
   await page.answer(200, { accounts: [
     { name: 'cx', provider: 'codex', quota: { unified5h: NaN, unified7d: 0.2, unified7dReset: now + 86_400_000 } },
@@ -2685,7 +2750,7 @@ function atClock(/** @type {number} */ at, /** @type {() => void} */ fn) {
 }
 
 test('a confirmed reset posts the card\'s account, then polls for the cleared bars', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   await page.answer(200, RESET_STATUS());
   assert.equal(page.labelled('2 resets left'), 1);
   const t = Date.now();
@@ -2915,7 +2980,7 @@ test('a log read that fails says so in the Logs footer', async () => {
 });
 
 test('a provider tab narrows the quota page to that provider\'s accounts', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   await page.answer(200, {
     currentAccounts: { anthropic: 'claude-one', codex: 'codex-one' },
     accounts: [
@@ -2937,7 +3002,7 @@ test('a provider tab narrows the quota page to that provider\'s accounts', async
 });
 
 test('a disabled account offers only Enable: no Switch to on its row or in the Accounts table', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   await page.answer(200, {
     currentAccounts: { anthropic: 'a' },
     accounts: [
@@ -2969,7 +3034,7 @@ test('a cordoned account\'s status badge in the Accounts table is short, with th
 });
 
 test('drain mode\'s queue shows on the rows and in the section head when the server reports it', async () => {
-  const page = bootPage();
+  const page = bootQuotaDetails();
   await page.answer(200, {
     currentAccounts: { anthropic: 'a' },
     sessions: { mode: 'drain' },
