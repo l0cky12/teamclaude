@@ -7798,6 +7798,7 @@ ${MACHINE_HELPERS}
       var who = el('span', 'qc-who');
       var dot = el('span', 'pdot ' + providerTone(group));
       dot.title = groupLabel(group);
+      dot.setAttribute('aria-hidden', 'true');
       who.appendChild(dot);
       who.appendChild(el('span', 'sr', groupLabel(group) + ' '));
       who.appendChild(el('span', 'qc-name', quotaLabel(a)));
@@ -7808,6 +7809,7 @@ ${MACHINE_HELPERS}
       line.appendChild(comparisonBar(r.week, 'Weekly'));
       var reset = el('span', 'qc-reset');
       reset.appendChild(el('span', 'qc-prefix', 'Week · '));
+      reset.appendChild(el('span', 'sr', 'reset '));
       reset.appendChild(el('span', '', r.week && r.week.resetAt ? fmtClock(r.week.resetAt) : '—'));
       line.appendChild(reset);
       box.appendChild(line);
@@ -7821,8 +7823,13 @@ ${MACHINE_HELPERS}
         accountNotes(cardNoteFor(cardNotes, key, ctx.now), row.probeNote).forEach(function (note) {
           detail.appendChild(el('div', 'cardnote ' + note.kind, note.text));
         });
-        if (r.five && r.five.left != null && row.cells[1]) {
-          row.cells[1] = quotaCell(Object.assign({}, r.five, { label: '5-hour limit' }), null, ctx.now);
+        // Match the independent readings above, including windows that
+        // have just expired. Keep model, monthly and backend cells intact.
+        if (statesWindows(a.quota)) {
+          if (row.cells[1] && (!r.five || r.five.left != null || row.cells[1].left != null)) {
+            row.cells[1] = r.five && quotaCell(Object.assign({}, r.five, { label: '5-hour limit' }), null, ctx.now);
+          }
+          if (!r.week && a.quota.planPeriod !== 'monthly') row.cells[2] = null;
         }
         detail.appendChild(quotaDrawerEl(row, ctx.status, true));
         box.appendChild(detail);

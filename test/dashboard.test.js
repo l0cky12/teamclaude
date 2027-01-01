@@ -2299,7 +2299,7 @@ test('paired quota bars filter across providers, keep focus without scrolling an
   assert.deepEqual(names(), ['spent']);
   const row = rows()[0];
   assert.equal(row.children[1].children[2].textContent, '75%');
-  assert.ok(row.children[3].children[1].textContent.includes(':'));
+  assert.ok(row.children[3].children.at(-1).textContent.includes(':'));
   page.document.activeElement = row;
   row.fire('click');
   page.poll();
