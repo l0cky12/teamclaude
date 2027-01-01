@@ -3800,6 +3800,32 @@ export function quotaSection(group, entries, ctx) {
   };
 }
 
+/**
+ * Compare the two reported windows independently. accountMeters masks session
+ * capacity when the weekly bucket is empty, which is useful for routing but
+ * would hide the actual five-hour reading here. Backend slots and monthly
+ * plans do not stand for weekly quota.
+ * @param {any} account
+ * @param {number} now
+ */
+export function quotaComparison(account, now) {
+  var q = account.quota || {};
+  /** @param {any} used @param {any} reset @param {any} seen */
+  function reading(used, reset, seen) {
+    if (reset != null && reset <= now) return null;
+    return quotaMeter('', used, reset, seen);
+  }
+  var five = reading(q.unified5h, q.unified5hReset, q.unified5hSeenAt);
+  var week = q.planPeriod === 'monthly' ? null : reading(q.unified7d, q.unified7dReset, q.unified7dSeenAt);
+  var known = [five, week].filter(function (m) { return m && m.left != null; });
+  var least = Math.min(...known.map(function (m) { return m?.left ?? Infinity; }));
+  var out = known.filter(function (m) { return m?.left === 0; });
+  var back = Math.max(...out.map(function (m) { return m?.resetAt || Infinity; }));
+  var low = known.some(function (m) { return m?.tone === 'warn' || m?.tone === 'bad'; });
+  var state = out.length ? 'Out' : low ? 'Low' : known.length ? 'OK' : 'Unknown';
+  return { account: account, five: five, week: week, state: state, order: out.length ? back : least };
+}
+
 // The Logs page's filter chips: one per event kind the proxy records
 // (event-log.js EVENT_KINDS), under the names the page shows them by.
 export var LOG_KINDS = [
@@ -5301,7 +5327,7 @@ const SHARED_HELPERS = [
   meterTone, quotaMeter, exhaustedMeter, fableLabel, statesWindows, accountMeters, accountQuotaExhausted, poolSummary, accountGroup, groupLabel, providerTabs,
   servingOnExtraUsage, fmtUntil, resolveSwitchThreshold, resolveFleetThreshold, resolveMaxUsage, accountState, sharedUsage, sharedLimitReached, resetPlan, overviewFleet, trafficScale, requestStrip,
   homeClock, homeWhen, homeDayPart, homeSignedOut, homeGroups, homeHeadline, homeAlert, homeRunout, homePct, homeBroken, homeUsage, homeMoney, homeCost, homeAccountRow, homePoolRow, homeEvents,
-  accountStatusText, accountInState, accountFilter, accountCard, isCurrentAccount, quotaCell, quotaRow, quotaLabel, quotaSignIn, nextQuotaSort, quotaSection, parseTs, fmtAgo,
+  accountStatusText, accountInState, accountFilter, accountCard, isCurrentAccount, quotaCell, quotaRow, quotaLabel, quotaSignIn, nextQuotaSort, quotaSection, quotaComparison, parseTs, fmtAgo,
   mergeLogEvents, filterLogEvents, logEventFailed, logStatusChip, logSearchMatch, logTime, logRow, logEventClient, logEventTone, logReading, logCountText,
   providerTone, needsSignIn, fileSignInHint, isLoopbackHost, signInRequest, signInPlan, signInStatusOutcome, removeRequest, removeOutcome,
   clientKeyRequest, clientKeyOutcome, clientKeySetup, clientKeyCheckOutcome,
@@ -6624,7 +6650,39 @@ const PAGE = `<!doctype html>
     .agenda { overflow:visible }
     .resetAccount { break-inside:avoid }
   }
-${MACHINES_STYLE}</style>
+${MACHINES_STYLE}
+  .qc-tools { display:flex; justify-content:space-between; gap:8px; align-items:flex-start; flex-wrap:wrap; margin-bottom:12px }
+  .qc-tools .tabs { margin:0 }
+  #resetAlerts:empty { display:none }
+  .qc-tools .tab { min-height:36px }
+  .qc-tools #tabs { flex:1; align-items:center }
+  .qc-tools select { font:inherit; font-size:14px; min-height:36px; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:4px 8px; max-width:100% }
+  .qc-tools #tabs:has(.qc-filters) { flex:1 1 280px }
+  .qc-prefix { position:absolute; clip-path:inset(50%) }
+  .qc-list { background:var(--panel); border:1px solid var(--line); border-radius:12px }
+  .qc-line { display:grid; grid-template-columns:1.1fr 2fr 2fr 1.35fr; gap:24px; width:100%; align-items:center; padding:10px 16px; font:inherit; font-size:13px; text-align:start; color:var(--text); background:none; border:0; border-top:1px solid var(--line); overflow-wrap:anywhere }
+  button.qc-line { cursor:pointer }
+  button.qc-line:hover,button.qc-line[aria-expanded=true] { background:var(--accent-bg) }
+  button.qc-line:focus-visible { outline-offset:-2px }
+  .qc-head { color:var(--dim); font-size:12px; border:0 }
+  .qc-who { display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-weight:600 }
+  .qc-note { color:var(--dim); font-size:12px; font-weight:400 }
+  .qc-meter { display:grid; grid-template-columns:1fr 48px; align-items:center; text-align:end }
+  .qc-meter .q-bar { height:10px; border-radius:3px }
+  .qc-detail { padding:12px; border-top:1px solid var(--line) }
+  .qc-detail .q-drawer { padding:8px 0; border:0 }
+  @container (max-width:700px) {
+    .qc-line { grid-template-columns:1.2fr 1fr 1fr; gap:5px 12px; padding:9px 10px }
+    .qc-tools #tabs { min-width:0 }
+    .qc-tools .tab { padding:5px 8px; gap:5px }
+    .qc-tools select { font-size:16px }
+    .qc-prefix { position:static; clip-path:none }
+    .qc-head span:last-child { display:none }
+    .qc-reset { grid-column:1; grid-row:2; color:var(--dim); font-size:11px }
+    .qc-meter { grid-template-columns:1fr; gap:4px; text-align:start; grid-row:span 2 }
+    .qc-meter .q-bar { height:5px }
+  }
+</style>
 <script>
 (function () {
   var t = null;
@@ -6762,7 +6820,11 @@ ${MACHINES_STYLE}</style>
 
     <section id="page-quota" style="display:none">
       <p class="guide">Bars show what’s left. Select an account for reset times and quota details.</p>
-      <div id="tabs" class="tabs"></div>
+      <div class="qc-tools">
+        <div id="tabs" class="tabs"></div>
+        <select id="quotaProvider" aria-label="Provider"></select>
+        <button type="button" class="tab" id="quotaView">Details</button>
+      </div>
       <div id="resetAlerts" class="plist"></div>
       <div id="accounts"></div>
     </section>
@@ -7279,6 +7341,8 @@ ${MACHINE_HELPERS}
   // chosen, and the controls a rebuild must hand keyboard focus back to. No
   // prototype: a group named __proto__ would otherwise set one.
   var quotaSort = null;
+  var quotaDetailed = false;
+  var quotaFilter = 'All';
   var quotaShown = Object.create(null);
   var quotaControls = Object.create(null);
   var quotaEmailReveals = new Map();
@@ -7448,11 +7512,19 @@ ${MACHINE_HELPERS}
     return box;
   }
 
-  function quotaDrawerEl(row, s) {
+  function quotaActionsInto(act, row) {
+    row.actions.forEach(function (name) {
+      var b = name === 'refresh' ? quotaRefreshButton(row, 'btn') : name === 'switch' ? quotaSwitchButton(row, 'btn') : resetButton(row.account, row.key);
+      act.appendChild(quotaControl('act:' + row.key + ':' + name, b));
+    });
+    if (row.resetsLeft != null) act.appendChild(el('div', 'q-resets' + (row.resetsLeft ? '' : ' none'), resetsLeftText(row.resetsLeft, row.resetsExpiry)));
+  }
+
+  function quotaDrawerEl(row, s, compact) {
     var box = el('div', 'q-drawer');
-    box.setAttribute('role', 'row');
+    if (!compact) box.setAttribute('role', 'row');
     var inner = el('div', 'q-detail');
-    inner.setAttribute('role', 'cell');
+    if (!compact) inner.setAttribute('role', 'cell');
     var meters = el('div', 'q-dmeters');
     row.cells.concat(row.extra).forEach(function (c) { if (c) meters.appendChild(quotaBigMeter(c)); });
     inner.appendChild(meters);
@@ -7465,6 +7537,7 @@ ${MACHINE_HELPERS}
       inner.appendChild(dl);
     }
     var act = el('div', 'q-dact');
+    if (compact) quotaActionsInto(act, row);
     row.drawerActions.forEach(function (name) {
       act.appendChild(quotaControl('dact:' + row.key + ':' + name, name === 'refresh' ? quotaRefreshButton(row, 'btn') : quotaSwitchButton(row, 'btn')));
     });
@@ -7533,11 +7606,7 @@ ${MACHINE_HELPERS}
 
     var act = el('div', 'q-act');
     act.setAttribute('role', 'cell');
-    row.actions.forEach(function (name) {
-      var b = name === 'refresh' ? quotaRefreshButton(row, 'btn') : name === 'switch' ? quotaSwitchButton(row, 'btn') : resetButton(row.account, row.key);
-      act.appendChild(quotaControl('act:' + row.key + ':' + name, b));
-    });
-    if (row.resetsLeft != null) act.appendChild(el('div', 'q-resets' + (row.resetsLeft ? '' : ' none'), resetsLeftText(row.resetsLeft, row.resetsExpiry)));
+    quotaActionsInto(act, row);
     el0.appendChild(act);
     table.appendChild(el0);
     if (open) table.appendChild(quotaDrawerEl(row, s));
@@ -7664,6 +7733,112 @@ ${MACHINE_HELPERS}
     return box;
   }
 
+  byId('quotaProvider').addEventListener('change', function () {
+    currentTab = this.value;
+    quotaRender();
+  });
+
+  byId('quotaView').addEventListener('click', function () {
+    quotaDetailed = !quotaDetailed;
+    byId('quotaView').textContent = quotaDetailed ? 'Compare' : 'Details';
+    quotaRender();
+  });
+
+  function comparisonBar(meter, label) {
+    var cell = el('span', 'qc-meter');
+    var left = meter && meter.left;
+    var value = left == null ? '—' : left > 0 && left < 0.005 ? '<1%' : pctText(left);
+    var bar = el('span', 'q-bar');
+    var fill = el('i', meter ? quotaTone(meter) : '');
+    fill.style.width = (left || 0) * 100 + '%';
+    bar.appendChild(fill);
+    cell.appendChild(el('span', 'sr', label + ' left '));
+    cell.appendChild(bar);
+    cell.appendChild(el('span', 'mono', value));
+    cell.title = label + ': ' + (left == null ? 'No reading' : value + ' left') +
+      (meter && meter.resetAt ? ', resets ' + fmtClock(meter.resetAt) : '') + readAgeText(meter && meter.seenAt);
+    return cell;
+  }
+
+  function comparisonList(acc, rows, ctx) {
+    var filters = el('div', 'tabs qc-filters');
+    filters.setAttribute('role', 'group');
+    filters.setAttribute('aria-label', 'Remaining quota');
+    var states = ['Low', 'Out', 'OK', 'Unknown'];
+    ['All'].concat(states).forEach(function (state) {
+      var count = rows.filter(function (r) { return state === 'All' || r.state === state; }).length;
+      if (!count && state === 'Unknown' && quotaFilter !== state) return;
+      var b = quotaControl('filter:' + state, button('tab' + (quotaFilter === state ? ' sel' : ''), state, function () {
+        quotaFilter = state;
+        quotaRender();
+      }));
+      b.setAttribute('aria-pressed', String(state === quotaFilter));
+      b.appendChild(el('span', 'count', String(count)));
+      filters.appendChild(b);
+    });
+    byId('tabs').appendChild(filters);
+    var box = el('div', 'qc-list');
+    var head = el('div', 'qc-line qc-head');
+    ['Account', '5h left', 'Weekly left', 'Weekly reset'].forEach(function (label) { head.appendChild(el('span', '', label)); });
+    box.appendChild(head);
+    var visible = rows.filter(function (r) { return quotaFilter === 'All' || r.state === quotaFilter; });
+    visible.sort(function (a, b) { return states.indexOf(a.state) - states.indexOf(b.state) || a.order - b.order; });
+    visible.forEach(function (r) {
+      var a = r.account;
+      var group = accountGroup(a);
+      var key = cardNoteKey(a);
+      var open = !!expanded['compare:' + key];
+      var line = button('qc-line', '', function () {
+        expanded['compare:' + key] = !open;
+        quotaRender();
+      });
+      // The key can include a full sign-in address. Keep it off the element.
+      quotaControls['compare:' + key] = line;
+      line.setAttribute('aria-expanded', String(open));
+      var who = el('span', 'qc-who');
+      var dot = el('span', 'pdot ' + providerTone(group));
+      dot.title = groupLabel(group);
+      dot.setAttribute('aria-hidden', 'true');
+      who.appendChild(dot);
+      who.appendChild(el('span', 'sr', groupLabel(group) + ' '));
+      who.appendChild(el('span', 'qc-name', quotaLabel(a)));
+      var note = a.disabled ? 'Disabled' : quotaSignIn(a) ? 'Signed out' : isCurrentAccount(a, ctx.status) ? 'Current' : '';
+      if (note) who.appendChild(el('span', 'qc-note', note));
+      line.appendChild(who);
+      line.appendChild(comparisonBar(r.five, '5-hour'));
+      line.appendChild(comparisonBar(r.week, 'Weekly'));
+      var reset = el('span', 'qc-reset');
+      reset.appendChild(el('span', 'qc-prefix', 'Week · '));
+      reset.appendChild(el('span', 'sr', 'reset '));
+      reset.appendChild(el('span', '', r.week && r.week.resetAt ? fmtClock(r.week.resetAt) : '—'));
+      line.appendChild(reset);
+      box.appendChild(line);
+      if (open) {
+        var detail = el('div', 'qc-detail');
+        var email = quotaEmail(a);
+        if (email) detail.appendChild(quotaEmailButton(key, email));
+        var row = quotaRow(a, Object.assign({}, ctx, { probe: probeEntryFor(ctx.status, a) }));
+        if (row.text) detail.appendChild(el('p', 'sub', row.text));
+        if (row.signIn) detail.appendChild(el('p', 'q-warn', row.signIn.hint || row.signIn.text));
+        accountNotes(cardNoteFor(cardNotes, key, ctx.now), row.probeNote).forEach(function (note) {
+          detail.appendChild(el('div', 'cardnote ' + note.kind, note.text));
+        });
+        // Match the independent readings above, including windows that
+        // have just expired. Keep model, monthly and backend cells intact.
+        if (statesWindows(a.quota)) {
+          if (row.cells[1] && (!r.five || r.five.left != null || row.cells[1].left != null)) {
+            row.cells[1] = r.five && quotaCell(Object.assign({}, r.five, { label: '5-hour limit' }), null, ctx.now);
+          }
+          if (!r.week && a.quota.planPeriod !== 'monthly') row.cells[2] = null;
+        }
+        detail.appendChild(quotaDrawerEl(row, ctx.status, true));
+        box.appendChild(detail);
+      }
+    });
+    if (!visible.length) box.appendChild(el('p', 'sub', 'No matching accounts.'));
+    acc.appendChild(box);
+  }
+
   function renderQuota(s) {
     // A rebuild takes the focused control with it; the one that had focus is
     // found again by its name once the new ones are drawn.
@@ -7682,7 +7857,20 @@ ${MACHINE_HELPERS}
     if (!tabs.some(function (t) { return t.key === currentTab; })) currentTab = 'all';
     var tabBox = document.getElementById('tabs');
     tabBox.textContent = '';
-    tabs.forEach(function (t) {
+    var provider = byId('quotaProvider');
+    provider.hidden = quotaDetailed;
+    // Leave the native picker intact during polls, including while open.
+    if (!quotaDetailed && provider.getAttribute('data-tabs') !== JSON.stringify(tabs)) {
+      provider.textContent = '';
+      tabs.forEach(function (t) {
+        var option = el('option', '', t.key === 'all' ? 'All providers' : t.label);
+        option.value = t.key;
+        provider.appendChild(option);
+      });
+      provider.setAttribute('data-tabs', JSON.stringify(tabs));
+    }
+    if (provider.value !== currentTab) provider.value = currentTab;
+    if (quotaDetailed) tabs.forEach(function (t) {
       var b = button(t.key === currentTab ? 'tab sel' : 'tab', t.label, function () {
         currentTab = t.key;
         if (lastStatus) render(lastStatus);
@@ -7704,7 +7892,10 @@ ${MACHINE_HELPERS}
     }
     var probeAccounts = (s.probe || {}).accounts || [];
     var ctx = { status: s, fable: fable, now: now, caller: s.caller, sort: quotaSort, showExhausted: quotaShown };
-    groups.forEach(function (g) {
+    if (!quotaDetailed) {
+      comparisonList(acc, accounts.filter(function (a) { return groups.indexOf(accountGroup(a)) >= 0; })
+        .map(function (a) { return quotaComparison(a, now); }), ctx);
+    } else groups.forEach(function (g) {
       var entries = [];
       accounts.forEach(function (a, i) {
         if (accountGroup(a) !== g) return;
@@ -7715,7 +7906,7 @@ ${MACHINE_HELPERS}
       var sort = quotaSort && quotaSort.group === g ? quotaSort : null;
       acc.appendChild(quotaSectionEl(quotaSection(g, entries, Object.assign({}, ctx, { sort: sort })), s));
     });
-    if (typeof had === 'string' && quotaControls[had]) quotaControls[had].focus();
+    if (typeof had === 'string' && quotaControls[had]) quotaControls[had].focus({ preventScroll: true });
   }
 
   var GROUP_BLURB = {
